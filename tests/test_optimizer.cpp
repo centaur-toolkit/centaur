@@ -1,3 +1,7 @@
+// These tests rely on assert(); keep it active in Release builds (CI uses
+// -DCMAKE_BUILD_TYPE=Release, which defines NDEBUG).
+#undef NDEBUG
+
 #include "centaur/analog_rules.h"
 #include "centaur/constraint.h"
 #include "centaur/mna.h"
