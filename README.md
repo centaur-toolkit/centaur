@@ -45,6 +45,25 @@ ctest --test-dir build --output-on-failure
 ctest --test-dir build --output-on-failure -R exercise_4_
 ```
 
+The command-line regression cases live in `tests/cli_cases.txt`, one short
+block per case: the arguments as typed in a shell and the output lines they
+must produce.
+
+```text
+test exercise_3_20_queries
+  run --solve examples/exercise_3_20.cir --current R10 --current R25 --voltage top n15
+  expect I R10: 9
+  expect I R25: 1.5
+  expect V top n15: 67.5
+```
+
+Each case is its own CTest test, so `ctest -R exercise_3_20` works; adding a
+block to the file adds a test. To run them all outside CTest:
+
+```sh
+./build/centaur_cli_tests tests/cli_cases.txt ./build/centaur
+```
+
 CI also builds with `-DCENTAUR_WARNINGS_AS_ERRORS=ON` (GCC and Clang) and
 runs the tests under AddressSanitizer and UndefinedBehaviorSanitizer:
 

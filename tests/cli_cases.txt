@@ -1,0 +1,916 @@
+# Command-line regression cases, run by centaur_cli_tests (tests/cli_runner.cpp).
+#
+# Each case runs the centaur executable from the repository root with the
+# arguments on its `run` line, written as they would be typed in a shell, and
+# checks its combined standard output and error:
+#
+#   test <name>         starts a case; also its CTest name
+#     run <arguments>
+#     expect <line>     consecutive `expect` lines must appear in the output as
+#                       consecutive, complete lines
+#     output <line>     the output must consist of exactly the `output` lines
+#     contains <text>   the text must appear somewhere in the output
+#     match <regex>     the regular expression (ECMAScript) must match somewhere
+#     fails             the command must exit with a non-zero status; without
+#                       this it must exit with zero
+#
+# Text after a keyword is taken verbatim to the end of the line. Lines that
+# start with # are comments.
+#
+# Run one case with `ctest -R '^<name>$'`, or all of them directly with
+#   build/centaur_cli_tests tests/cli_cases.txt build/centaur
+
+test cli_digits_expression
+  run --digits 6 '(add 7 8 (par 10 (add (par 3 8) (par 5 4))))'
+  output 18.0575
+
+test cli_digits_irrational_roots
+  run --solve-for R '(eq (mul R R) 2)' --digits 4
+  expect R: -1.414 or 1.414
+
+test cli_exact_irrational_roots
+  run --solve-for R '(eq (mul R R) 2)'
+  expect R: (neg (sqrt 2)) or (sqrt 2)
+
+test cli_digits_rejects_zero
+  run --digits 0 '(add 1 2)'
+  fails
+
+test cli_inequality_bounded_interval
+  run --solve-for R '(gt (div 1 R) 2)'
+  output 0 < R < 0.5
+
+test cli_inequality_union
+  run --solve-for R '(ge (div (sub R 1) (mul (sub R 2) (sub R 3))) 0)'
+  output 1 <= R < 2 or R > 3
+
+test cli_inequality_no_solution
+  run --solve-for R '(lt (mul R R) 0)'
+  output R: no solution
+
+test cli_inequality_any_value
+  run --solve-for R '(gt (mul R R) -1)'
+  output R: any value
+
+test symbolic_ladder_voltage
+  run --solve examples/symbolic_ladder.cir --voltage n3 0
+  output V n3 0: (vdiv (vdiv (vdiv Vin Ra1 Rb1) (add Ra2 (par Ra1 Rb1)) Rb2) (add Ra3 (par Rb2 (add Ra2 (par Ra1 Rb1)))) Rb3)
+
+test symbolic_ladder_thevenin
+  run --thevenin examples/symbolic_ladder.cir n3 0
+  output Vth n3 0: (vdiv (vdiv (vdiv Vin Ra1 Rb1) (add Ra2 (par Ra1 Rb1)) Rb2) (add Ra3 (par Rb2 (add Ra2 (par Ra1 Rb1)))) Rb3)
+  output Rth n3 0: (par Rb3 (add Ra3 (par Rb2 (add Ra2 (par Ra1 Rb1)))))
+
+test symbolic_ladder_topology
+  run --explain --rewrite-topology examples/symbolic_ladder.cir n3 0
+  contains topology source dividers transformed: 2
+  expect Vth2 n0 0 (vdiv (vdiv Vin Ra1 Rb1) (add Ra2 (par Ra1 Rb1)) Rb2)
+  expect Rser2 n0 n3 (add Ra3 (par Rb2 (add Ra2 (par Ra1 Rb1))))
+  expect Rb3 n3 0 Rb3
+
+test cli_equation_no_solution
+  run --solve-for R '(eq (add R 1) (add R 2))'
+  output R: no solution
+
+test cli_equation_identity
+  run --solve-for R '(eq (add R 1) (add R 1))'
+  output R: any value
+
+test cli_equation_division_by_zero
+  run --solve-for R '(eq (div 1 R) 0)'
+  output R: no solution
+
+test exercise_3_20_queries
+  run --solve examples/exercise_3_20.cir --current R10 --current R25 --voltage top n15
+  expect I R10: 9
+  expect I R25: 1.5
+  expect V top n15: 67.5
+
+test exercise_3_21_voltage_division
+  run --solve examples/exercise_3_21.cir --current R6 --voltage n5 n6
+  expect I R6: 3
+  expect V n5 n6: 18
+
+test exercise_3_22_voltage_division
+  run --solve examples/exercise_3_22.cir --voltage r6bot v8right --voltage 0 v8left
+  expect V r6bot v8right: 2.4
+  expect V 0 v8left: -3.3
+
+test exercise_3_23_open_circuit_voltage
+  run --solve examples/exercise_3_23.cir --voltage a b --current R10
+  expect V a b: 80
+  expect I R10: 0
+
+test exercise_3_24_dependent_source
+  run --solve examples/exercise_3_24.cir --current R4 --power Edep
+  expect I R4: -2
+  expect P Edep: -72
+
+test exercise_3_25_seen_resistance
+  run --solve examples/exercise_3_24.cir --seen-resistance V24
+  expect Rseen V24: -12
+
+test exercise_3_26_dependent_sources
+  run --solve examples/exercise_3_26.cir --voltage v1 0 --current R16 --current Fdep
+  expect V v1 0: -6
+  expect I R16: 3
+  expect I Fdep: 1.5
+
+test exercise_3_27_open_branch_voltage
+  run --solve examples/exercise_3_27.cir --current R8 --voltage a 0
+  expect I R8: 5
+  expect V a 0: 20
+
+test exercise_3_28_open_circuit_voltage
+  run --solve examples/exercise_3_28.cir --voltage a 0 --current R9 --current R13
+  expect V a 0: -35
+  expect I R9: 0
+  expect I R13: 0
+
+test exercise_3_28_protected_parallel_resistor
+  run --solve examples/exercise_3_28.cir --current R18
+  expect I R18: 5/6
+
+test exercise_3_29_kcl_currents
+  run --solve examples/exercise_3_29.cir --current V_I1 --current V_I2 --current V_I3
+  expect I V_I1: 9
+  expect I V_I2: 18
+  expect I V_I3: 1
+
+test exercise_3_30_kcl_current
+  run --solve examples/exercise_3_30.cir --current V_I
+  expect I V_I: 38
+
+test exercise_3_31_short_circuit_current
+  run --solve examples/exercise_3_31.cir --current R20 --current R25 --current V_I3
+  expect I R20: 5
+  expect I R25: -8
+  expect I V_I3: -3
+
+test exercise_3_32_dependent_current_source
+  run --solve examples/exercise_3_32.cir --current R20 --current V_I2 --voltage right 0
+  expect I R20: 0.0018
+  expect I V_I2: -0.0002
+  expect V right 0: 10
+
+test exercise_3_33_total_conductance
+  run '(add (inv 1) (inv 0.5) (inv 0.25) (inv 0.125))'
+  expect 15
+
+test exercise_3_33_total_resistance
+  run '(inv (add (inv 1) (inv 0.5) (inv 0.25) (inv 0.125)))'
+  expect 1/15
+
+test exercise_3_33_parallel_topology
+  run --rewrite-topology examples/exercise_3_33.cir a b
+  expect Rpar1 a b (par 0.125 0.25 0.5 1)
+
+test exercise_3_34_parallel_topology
+  run --rewrite-topology examples/exercise_3_34.cir a 0
+  contains Rpar1 a 0 (par 200 200 200
+
+test exercise_3_34_total_resistance
+  run --thevenin examples/exercise_3_34.cir a 0
+  expect Vth a 0: 0
+  expect Rth a 0: 4
+
+test exercise_3_35_unknown_resistance_expr
+  run --solve-for R '(eq (par 10000 20000 R) 12000)'
+  expect R: -15000
+
+test exercise_3_35_unknown_resistance_netlist
+  run --solve-rth-for examples/exercise_3_35.cir a 0 R '(eq Rth 12000)'
+  expect R: -15000
+
+test exercise_3_36_unknown_resistance_expr
+  run --solve-for R '(eq (add (inv 1) (inv 2) (inv R)) 1.75)'
+  expect R: 4
+
+test exercise_3_36_unknown_resistance_netlist
+  run --solve-rth-for examples/exercise_3_36.cir a 0 R '(eq (inv Rth) 1.75)'
+  expect R: 4
+
+test exercise_3_37_parallel_product_over_sum
+  run '(div (mul 5 20) (add 5 20))'
+  expect 4
+
+test exercise_3_37_total_resistance
+  run --thevenin examples/exercise_3_37.cir a 0
+  expect Vth a 0: 0
+  expect Rth a 0: 4
+
+test exercise_3_38_parallel_pairwise
+  run '(div (mul (par 12 24) 32) (add (par 12 24) 32))'
+  expect 6.4
+
+test exercise_3_38_total_resistance
+  run --thevenin examples/exercise_3_38.cir a 0
+  expect Vth a 0: 0
+  expect Rth a 0: 6.4
+
+test exercise_3_39_total_resistance_from_power
+  run '(par (div (mul 120 120) 60) (div (mul 120 120) 100) (div (mul 120 120) 200))'
+  expect 40
+
+test exercise_3_39_total_power_check
+  run '(div (mul 120 120) (add 60 100 200))'
+  expect 40
+
+test exercise_3_39_total_resistance_netlist
+  run --thevenin examples/exercise_3_39.cir a 0
+  expect Vth a 0: 0
+  expect Rth a 0: 40
+
+test exercise_3_40_nested_parallel_expression
+  run '(par (add 4 (par 24 12)) 6)'
+  expect 4
+
+test exercise_3_40_total_resistance
+  run --thevenin examples/exercise_3_40.cir a 0
+  expect Vth a 0: 0
+  expect Rth a 0: 4
+
+test exercise_3_41_ladder_expression
+  run '(add 16 14 (par 5 (add 9 3 (par 24 (add 4 8)))))'
+  expect 34
+
+test exercise_3_41_ladder_topology
+  run --rewrite-topology examples/exercise_3_41.cir a 0
+  expect Rser5 a 0 (add 14 16 (par 5 (add 3 9 (par 24 (add 4 8)))))
+
+test exercise_3_41_ladder_topology_trace
+  run --explain --rewrite-topology examples/exercise_3_41.cir a 0
+  expect topology rewrite trace:
+  contains   1. series-resistors: 
+
+test exercise_3_41_ladder_total_resistance
+  run --thevenin examples/exercise_3_41.cir a 0
+  expect Vth a 0: 0
+  expect Rth a 0: 34
+
+test exercise_3_42a_open_expression
+  run '(par (add 40 90) (add 60 10))'
+  expect 45.5
+
+test exercise_3_42a_open_topology
+  run --rewrite-topology examples/exercise_3_42a.cir in 0
+  expect Rpar1 in 0 (par (add 10 60) (add 40 90))
+
+test exercise_3_42a_open_total_resistance
+  run --thevenin examples/exercise_3_42a.cir in 0
+  expect Vth in 0: 0
+  expect Rth in 0: 45.5
+
+test exercise_3_42b_short_expression
+  run '(add (par 40 60) (par 90 10))'
+  expect 33
+
+test exercise_3_42b_short_topology
+  run --rewrite-topology examples/exercise_3_42b.cir in 0
+  expect Rser1 in 0 (add (par 10 90) (par 40 60))
+
+test exercise_3_42b_short_total_resistance
+  run --thevenin examples/exercise_3_42b.cir in 0
+  expect Vth in 0: 0
+  expect Rth in 0: 33
+
+test exercise_3_43_parallel_voltage
+  run '(mul 90 (par 5 6 12 20))'
+  expect 180
+
+test exercise_3_43_parallel_topology
+  run --rewrite-topology examples/exercise_3_43.cir top 0
+  expect Rpar1 top 0 (par 12 20 5 6)
+
+test exercise_3_43_thevenin
+  run --thevenin examples/exercise_3_43.cir top 0
+  expect Vth top 0: 180
+  expect Rth top 0: 2
+
+test exercise_3_43_branch_currents
+  run --solve examples/exercise_3_43.cir --voltage top 0 --current R5 --current R6 --current R12 --current R20
+  expect V top 0: 180
+  expect I R5: 36
+  expect I R6: 30
+  expect I R12: 15
+  expect I R20: 9
+
+test exercise_3_44_conductance_voltage
+  run '(div (add 190 (neg 50) 60) (add 6 12 24 8))'
+  expect 4
+
+test exercise_3_44_topology
+  run --rewrite-topology examples/exercise_3_44.cir top 0
+  expect Ipar1 0 top 200
+  expect Rpar1 top 0 (par (inv 12) (inv 24) (inv 6) (inv 8))
+
+test exercise_3_44_thevenin
+  run --thevenin examples/exercise_3_44.cir top 0
+  expect Vth top 0: 4
+  expect Rth top 0: 0.02
+
+test exercise_3_44_branch_currents
+  run --solve examples/exercise_3_44.cir --voltage top 0 --current R6 --current R12 --current R24 --current R8
+  expect V top 0: 4
+  expect I R6: 24
+  expect I R12: -48
+  expect I R24: 96
+  expect I R8: -32
+
+test exercise_3_45_current_division_i2
+  run '(neg (mul (div 12 (add 6 12 24 8)) (add 190 (neg 50) 60)))'
+  expect -48
+
+test exercise_3_45_current_division_i3
+  run '(mul (div 24 (add 6 12 24 8)) (add 190 (neg 50) 60))'
+  expect 96
+
+test exercise_3_45_netlist_currents
+  run --solve examples/exercise_3_45.cir --current R12 --current R24
+  expect I R12: -48
+  expect I R24: 96
+
+test exercise_3_46_current_division
+  run '(mul (div 12 (add 12 24)) 90)'
+  expect 30
+
+test exercise_3_46_netlist_current
+  run --solve examples/exercise_3_46.cir --voltage top 0 --current R12 --current R24
+  expect V top 0: 720
+  expect I R12: 60
+  expect I R24: 30
+
+test exercise_3_47_kcl_v1
+  run '(div 9 (add (inv 5) (inv 10) (div 3 5)))'
+  expect 10
+
+test exercise_3_47_kvl_v2
+  run '(add (mul 9 12) 10)'
+  expect 118
+
+test exercise_3_47_netlist_voltages
+  run --solve examples/exercise_3_47.cir --voltage v1 0 --voltage v2 0 --current R5 --current Fdep
+  expect V v1 0: 10
+  expect V v2 0: 118
+  expect I R5: 2
+  expect I Fdep: 6
+
+test exercise_3_47_topology_fold
+  run --rewrite-topology examples/exercise_3_47.cir v1 0
+  expect I9 0 v1 9
+  expect Rpar1 v1 0 (par 1.25 10)
+
+test exercise_3_47_topology_fold_trace
+  run --explain --rewrite-topology examples/exercise_3_47.cir v1 0
+  contains self-controlled-current-source: R5 v1 0 5 with Fdep v1 0 R5 3 -> R5 v1 0 1.25
+
+test exercise_3_48_current_division
+  run '(mul (div 20 (add 20 5)) 40)'
+  expect 32
+
+test exercise_3_48_source_voltage
+  run '(add (neg 900) (mul 32 5))'
+  expect -740
+
+test exercise_3_48_netlist
+  run --solve examples/exercise_3_48.cir --voltage mid 0 --current R5
+  expect V mid 0: -740
+  expect I R5: 32
+
+test exercise_3_49_v2_division
+  run '(mul 80 (div (par 36 (add 54 18)) (add 16 (par 36 (add 54 18)))))'
+  expect 48
+
+test exercise_3_49_v1_division
+  run '(mul (div 18 (add 54 18)) (mul 80 (div (par 36 (add 54 18)) (add 16 (par 36 (add 54 18))))))'
+  expect 12
+
+test exercise_3_49_netlist
+  run --solve examples/exercise_3_49.cir --voltage v2 0 --voltage v1 0 --current R18
+  expect V v2 0: 48
+  expect V v1 0: 12
+  expect I R18: 2/3
+
+test exercise_3_50_i2_division
+  run '(mul (div 8 (add 8 (add 6 (par 20 5)))) 36)'
+  expect 16
+
+test exercise_3_50_i1_division
+  run '(mul (div 20 (add 20 5)) (mul (div 8 (add 8 (add 6 (par 20 5)))) 36))'
+  expect 12.8
+
+test exercise_3_50_topology
+  run --rewrite-topology examples/exercise_3_50.cir left 0
+  expect I36 0 left 36
+  expect Rpar2 left 0 (par 8 (add 6 (par 20 5)))
+
+test exercise_3_50_netlist
+  run --solve examples/exercise_3_50.cir --current R6 --current R5
+  expect I R6: 16
+  expect I R5: 12.8
+
+test exercise_3_52_v1_expression
+  run '(sub (add 10 13 18) 15)'
+  expect 26
+
+test exercise_3_52_v2_expression
+  run '(sub 0 (sub (add 10 13 18) 20))'
+  expect -21
+
+test exercise_3_52_v3_expression
+  run '(sub (add 10 13) (sub (add 10 13 18) 20))'
+  expect 2
+
+test exercise_3_52_netlist
+  run --solve examples/exercise_3_52.cir --voltage right 0 --voltage 0 center --voltage n13 center
+  expect V right 0: 26
+  expect V 0 center: -21
+  expect V n13 center: 2
+
+test exercise_3_53_unknown_resistance_expr
+  run --solve-for R '(eq (add 100 150 200 R) 500)'
+  expect R: 50
+
+test exercise_3_53_series_topology
+  run --rewrite-topology examples/exercise_3_53.cir a 0
+  expect Rser3 a 0 (add 100 150 200 R)
+
+test exercise_3_53_unknown_resistance_netlist
+  run --solve-rth-for examples/exercise_3_53.cir a 0 R '(eq Rth 500)'
+  expect R: 50
+
+test exercise_3_54_total_conductance
+  run '(inv (add (inv 2) (inv 4) (inv 8) (inv 10)))'
+  expect 40/39
+
+test exercise_3_54_series_topology
+  run --rewrite-topology examples/exercise_3_54.cir a 0
+  expect Rser3 a 0 (add (inv 10) (inv 2) (inv 4) (inv 8))
+
+test exercise_3_54_total_resistance_netlist
+  run --thevenin examples/exercise_3_54.cir a 0
+  expect Vth a 0: 0
+  expect Rth a 0: 0.975
+
+test exercise_3_55_unknown_series_resistor
+  run --solve-for R '(eq (mul 277 (div 240 (add R 240))) 120)'
+  expect R: 314
+
+test exercise_3_55_resistor_power
+  run '(mul (sub 277 120) (div 60 120))'
+  expect 78.5
+
+test exercise_3_55_netlist
+  run --solve examples/exercise_3_55.cir --voltage bulb 0 --current Rseries --power Rseries --power Rbulb
+  expect V bulb 0: 120
+  expect I Rseries: 0.5
+  expect P Rseries: 78.5
+  expect P Rbulb: 60
+
+test exercise_3_56_source_voltage
+  run '(mul 7 (add 4 5 6))'
+  expect 105
+
+test exercise_3_56_unknown_source_voltage
+  run --solve-for V '(eq (div V (add 4 5 6)) 7)'
+  expect V: 105
+
+test exercise_3_56_netlist
+  run --solve examples/exercise_3_56.cir --voltage src 0 --current R4 --current R5 --current R6
+  expect V src 0: 105
+  expect I R4: 7
+  expect I R5: 7
+  expect I R6: 7
+
+test exercise_3_57_minimum_series_resistor
+  run --solve-for R '(le (div (sub 15 12) (add R 0.3)) 2)'
+  output R < -0.3 or R >= 1.2
+
+test exercise_3_57_current_constraint_netlist
+  run --solve-constraint examples/exercise_3_57.cir R
+  output R >= 1.2
+
+test exercise_3_57_symbolic_netlist
+  run --solve examples/exercise_3_57.cir --current Rlimit
+  expect I Rlimit: (div 3 (add 0.3 R))
+
+test exercise_3_57_strict_current_constraint
+  run --solve-constraint examples/exercise_3_57.cir R '(lt (current Rlimit) 2)'
+  output R > 1.2
+
+test exercise_3_58_unknown_resistance_expr
+  run --solve-for R '(eq (mul R (div 240 (add R 100)) (div 240 (add R 100))) 80)'
+  expect R: 20 or 500
+
+test exercise_3_58_unknown_resistance_netlist
+  run --solve-constraint examples/exercise_3_58.cir R
+  expect R: 20 or 500
+
+test exercise_3_58_filtered_resistance_netlist
+  run --solve-constraint examples/exercise_3_58.cir R '(ge R 100)'
+  expect R: 500
+
+test exercise_3_59_resistor_powers
+  run --solve examples/exercise_3_59.cir --power R2 --power R4 --power R6
+  expect P R2: 2/9
+  expect P R4: 4/9
+  expect P R6: 2/3
+
+test exercise_3_60_vab
+  run --solve examples/exercise_3_60.cir --voltage a 0
+  expect V a 0: 20
+
+test exercise_3_61_v4
+  run --solve examples/exercise_3_60.cir --voltage bottom_left bottom_mid
+  expect V bottom_left bottom_mid: -8
+
+test exercise_3_62_voltage_division
+  run --solve examples/exercise_3_62.cir --voltage n5 n6
+  expect V n5 n6: 20
+
+test exercise_3_63_dependent_source_current
+  run --solve examples/exercise_3_63.cir --current R2
+  expect I R2: 3
+
+test exercise_3_63_topology_preserves_control_node
+  run --rewrite-topology examples/exercise_3_63.cir
+  expect R2 src v1 2
+  expect R6 v1 dep_top 6
+  expect Edep 0 dep_top v1 0 2
+
+test exercise_3_64_open_circuit_voltage
+  run --solve examples/exercise_3_64.cir --voltage out_plus out_minus
+  expect V out_plus out_minus: -45
+
+test exercise_3_65_kcl_i1
+  run --solve-constraint examples/exercise_3_65.cir I1
+  expect I1: 2
+
+test exercise_3_65_kcl_i2
+  run --solve-constraint examples/exercise_3_65.cir I2
+  expect I2: -6
+
+test exercise_3_65_kcl_i3
+  run --solve-constraint examples/exercise_3_65.cir I3
+  expect I3: -5
+
+test exercise_3_65_kcl_i4
+  run --solve-constraint examples/exercise_3_65.cir I4
+  expect I4: 3
+
+test exercise_3_66_short_circuit_current
+  run --solve examples/exercise_3_66.cir --current V_I
+  expect I V_I: 3
+
+test exercise_3_67_dependent_source_voltage
+  run --solve examples/exercise_3_67.cir --voltage out_top 0
+  expect V out_top 0: 96
+
+test exercise_3_68_one_resistor
+  run 4
+  expect 4
+
+test exercise_3_68_two_parallel
+  run '(par 4 4)'
+  expect 2
+
+test exercise_3_68_three_parallel
+  run '(par 4 4 4)'
+  expect 4/3
+
+test exercise_3_68_series_pair_parallel_one
+  run '(par (add 4 4) 4)'
+  expect 8/3
+
+test exercise_3_68_parallel_pair_series_one
+  run '(add (par 4 4) 4)'
+  expect 6
+
+test exercise_3_68_two_series
+  run '(add 4 4)'
+  expect 8
+
+test exercise_3_68_three_series
+  run '(add 4 4 4)'
+  expect 12
+
+test exercise_3_69_unknown_parallel_resistor
+  run --solve-constraint examples/exercise_3_69.cir R
+  expect R: 300
+
+test exercise_3_70_parallel_expression
+  run '(par 2 4 6 8)'
+  expect 0.96
+
+test exercise_3_70_total_resistance
+  run --thevenin examples/exercise_3_70.cir a 0
+  expect Vth a 0: 0
+  expect Rth a 0: 0.96
+
+test exercise_3_71_unknown_parallel_resistor
+  run --solve-constraint examples/exercise_3_71.cir R
+  expect R: 1.25
+
+test exercise_3_72_unknown_parallel_resistor
+  run --solve-constraint examples/exercise_3_72.cir R
+  expect R: 120/7
+
+test exercise_3_73_nested_parallel_expression
+  run '(par (add (par 24 48) 24) 10)'
+  expect 8
+
+test exercise_3_74_nested_parallel_expression
+  run '(par (add (par 6 12) (par 10 40)) (add 6 2))'
+  expect 4.8
+
+test exercise_3_75_ladder_expression
+  run '(add 15 6 (par 10 (add 6 2 (par 8 (add 3 4 5)))))'
+  expect 1517/57
+
+test exercise_3_75_ladder_topology
+  run --rewrite-topology examples/exercise_3_75.cir a 0
+  expect Rser6 a 0 (add 15 6 (par 10 (add 2 6 (par 8 (add 3 4 5)))))
+
+test exercise_3_75_ladder_topology_trace
+  run --explain --rewrite-topology examples/exercise_3_75.cir a 0
+  expect topology parallel resistor groups merged: 2
+  expect topology parallel current source groups merged: 0
+  expect topology series resistor groups merged: 6
+
+test exercise_3_75_total_resistance
+  run --thevenin examples/exercise_3_75.cir a 0
+  expect Vth a 0: 0
+  expect Rth a 0: 1517/57
+
+test exercise_3_76_ladder_expression
+  run '(add 30 12 (par 20 (add 12 4 (par 16 (add 6 8 10)))))'
+  expect 3034/57
+
+test exercise_3_76_ladder_topology
+  run --rewrite-topology examples/exercise_3_76.cir a 0
+  expect Rser6 a 0 (add 12 30 (par 20 (add 12 4 (par 16 (add 10 6 8)))))
+
+test exercise_3_76_ladder_topology_trace
+  run --explain --rewrite-topology examples/exercise_3_76.cir a 0
+  expect topology parallel resistor groups merged: 2
+  expect topology parallel current source groups merged: 0
+  expect topology series resistor groups merged: 6
+
+test exercise_3_76_total_resistance
+  run --thevenin examples/exercise_3_76.cir a 0
+  expect Vth a 0: 0
+  expect Rth a 0: 3034/57
+
+test exercise_3_77a_open_expression
+  run '(add 7 8 (par 10 (add 3 5) (add 8 4)))'
+  expect 675/37
+
+test exercise_3_77a_open_topology
+  run --rewrite-topology examples/exercise_3_77a.cir in 0
+  expect Rser4 in 0 (add 7 8 (par (add 4 8) (par 10 (add 3 5))))
+
+test exercise_3_77a_open_topology_trace
+  run --explain --rewrite-topology examples/exercise_3_77a.cir in 0
+  expect topology parallel resistor groups merged: 2
+  expect topology parallel current source groups merged: 0
+  expect topology series resistor groups merged: 4
+
+test exercise_3_77a_open_total_resistance
+  run --thevenin examples/exercise_3_77a.cir in 0
+  expect Vth in 0: 0
+  expect Rth in 0: 675/37
+
+test exercise_3_77b_short_expression
+  run '(add 7 8 (par 10 (add (par 3 8) (par 5 4))))'
+  expect 12875/713
+
+test exercise_3_77b_short_topology
+  run --rewrite-topology examples/exercise_3_77b.cir in 0
+  expect Rser3 in 0 (add 7 8 (par 10 (add (par 3 8) (par 4 5))))
+
+test exercise_3_77b_short_topology_trace
+  run --explain --rewrite-topology examples/exercise_3_77b.cir in 0
+  expect topology parallel resistor groups merged: 3
+  expect topology parallel current source groups merged: 0
+  expect topology series resistor groups merged: 3
+
+test exercise_3_77b_short_total_resistance
+  run --thevenin examples/exercise_3_77b.cir in 0
+  expect Vth in 0: 0
+  expect Rth in 0: 12875/713
+
+test exercise_3_78_current_division_r4
+  run '(mul 15 (div (inv 4) (add (inv 4) (inv 6) (inv 8) (inv 12))))'
+  expect 6
+
+test exercise_3_78_current_division_r6
+  run '(mul 15 (div (inv 6) (add (inv 4) (inv 6) (inv 8) (inv 12))))'
+  expect 4
+
+test exercise_3_78_current_division_r8
+  run '(mul 15 (div (inv 8) (add (inv 4) (inv 6) (inv 8) (inv 12))))'
+  expect 3
+
+test exercise_3_78_current_division_r12
+  run '(mul 15 (div (inv 12) (add (inv 4) (inv 6) (inv 8) (inv 12))))'
+  expect 2
+
+test exercise_3_78_netlist_currents
+  run --solve examples/exercise_3_78.cir --voltage top 0 --current R4 --current R6 --current R8 --current R12
+  expect V top 0: 24
+  expect I R4: 6
+  expect I R6: 4
+  expect I R8: 3
+  expect I R12: 2
+
+test exercise_3_79_current_division_r8
+  run '(mul 15 (div (inv 8) (add (inv 8) (inv 12) (inv 16) (inv 24))))'
+  expect 6
+
+test exercise_3_79_current_division_r12
+  run '(mul 15 (div (inv 12) (add (inv 8) (inv 12) (inv 16) (inv 24))))'
+  expect 4
+
+test exercise_3_79_current_division_r16
+  run '(mul 15 (div (inv 16) (add (inv 8) (inv 12) (inv 16) (inv 24))))'
+  expect 3
+
+test exercise_3_79_current_division_r24
+  run '(mul 15 (div (inv 24) (add (inv 8) (inv 12) (inv 16) (inv 24))))'
+  expect 2
+
+test exercise_3_79_netlist_currents
+  run --solve examples/exercise_3_79.cir --voltage top 0 --current R8 --current R12 --current R16 --current R24
+  expect V top 0: 48
+  expect I R8: 6
+  expect I R12: 4
+  expect I R16: 3
+  expect I R24: 2
+
+test exercise_3_80_top_rail_voltage
+  run '(div (sub (add 5 8) 43) (add (inv 24) (inv 20) (inv (add 24 (par 8 24)))))'
+  expect -240
+
+test exercise_3_80_unknown_currents
+  run --solve examples/exercise_3_80.cir --voltage top 0 --voltage mid 0 --current R24_i1 --current R24_i2 --current R8_i3 --current R24_i4 --current R20_i5
+  expect V top 0: -240
+  expect V mid 0: -48
+  expect I R24_i1: -10
+  expect I R24_i2: -8
+  expect I R8_i3: 6
+  expect I R24_i4: -2
+  expect I R20_i5: 12
+
+test exercise_3_81_load_voltage_constraint
+  run --solve-constraint examples/exercise_3_81.cir Vload
+  expect Vload: 8
+
+test exercise_3_81_unknown_r1
+  run --solve-constraint examples/exercise_3_81.cir R1
+  expect R1: 20
+
+test exercise_3_81_unknown_r2
+  run --solve-constraint examples/exercise_3_81.cir R2
+  expect R2: 5
+
+test exercise_3_82_current_division_r1
+  run '(mul (div 12 (add 6 12)) (div 12 (add 2 (par 6 12))))'
+  expect 4/3
+
+test exercise_3_82_netlist_current
+  run --solve examples/exercise_3_82.cir --voltage top 0 --current Rseries --current R1 --current R2
+  expect V top 0: 8
+  expect I Rseries: 2
+  expect I R1: 4/3
+  expect I R2: 2/3
+
+test exercise_3_83_current_division_r10
+  run '(mul 60 (div 40 (add 40 (add 12 (par 40 10)))) (div 40 (add 40 10)))'
+  expect 32
+
+test exercise_3_83_topology
+  run --rewrite-topology examples/exercise_3_83.cir top 0
+  expect Rpar2 top 0 (par 40 (add 12 (par 10 40)))
+
+test exercise_3_83_netlist_current
+  run --solve examples/exercise_3_83.cir --voltage top 0 --voltage inner 0 --current R10
+  expect V top 0: 800
+  expect V inner 0: 320
+  expect I R10: 32
+
+test exercise_3_84_load_equivalent
+  run '(par 30 20)'
+  expect 12
+
+test exercise_3_84_unknown_resistor
+  run --solve-constraint examples/exercise_3_84.cir R
+  expect R: 30
+
+test exercise_3_84_topology
+  run --rewrite-topology examples/exercise_3_84.cir out 0
+  output V620 src 0 620
+  output R50 src out 50
+  output Rpar1 out 0 (par 20 R)
+  output .constraint (eq (voltage out 0) 120)
+
+test exercise_3_85_current_division
+  run '(div (mul 240 (div (par 48 60 40) (add 8 (par 48 60 40)))) 40)'
+  expect 4
+
+test exercise_3_85_netlist_current
+  run --solve examples/exercise_3_85.cir --voltage mid 0 --current R40
+  expect V mid 0: 160
+  expect I R40: 4
+
+test exercise_3_86_supply_voltage_expression
+  run '(add (add 120 (mul 40 (add (div 120 240) (div 120 60)))) (mul 10 (add (div (add 120 (mul 40 (add (div 120 240) (div 120 60)))) 55) (add (div 120 240) (div 120 60)))))'
+  expect 285
+
+test exercise_3_86_supply_voltage_constraint
+  run --solve-constraint examples/exercise_3_86.cir Vs
+  expect Vs: 285
+
+test exercise_3_86_topology
+  run --rewrite-topology examples/exercise_3_86.cir bulb 0
+  output Vth1 src 0 (vdiv Vs 10 55)
+  output Rser1 src bulb (add 40 (par 10 55))
+  output Rpar1 bulb 0 (par 240 60)
+  output .constraint (eq (voltage bulb 0) 120)
+
+test exercise_3_87_current_expression
+  run '(div (div 16 (add (inv 14) (mul 2 (inv 70)) (inv 70))) 70)'
+  expect 2
+
+test exercise_3_87_dependent_power_expression
+  run '(mul (div 16 (add (inv 14) (mul 2 (inv 70)) (inv 70))) (mul 2 (div (div 16 (add (inv 14) (mul 2 (inv 70)) (inv 70))) 70)))'
+  expect 560
+
+test exercise_3_87_netlist_current_power
+  run --solve examples/exercise_3_87.cir --voltage top 0 --current R70 --current Fdep --power Fdep
+  expect V top 0: 140
+  expect I R70: 2
+  expect I Fdep: 4
+  expect P Fdep: 560
+
+test exercise_3_88_voltage_division
+  run '(mul 80 (div (par 40 (add 15 45)) (add 16 (par 40 (add 15 45)))) (div 45 (add 15 45)))'
+  expect 36
+
+test exercise_3_88_topology
+  run --rewrite-topology examples/exercise_3_88.cir mid 0
+  expect Rpar1 mid 0 (par 40 (add 15 45))
+
+test exercise_3_88_netlist_voltage
+  run --solve examples/exercise_3_88.cir --voltage mid 0 --voltage out 0 --current R45
+  expect V mid 0: 48
+  expect V out 0: 36
+  expect I R45: 0.8
+
+test exercise_3_89a_current_division
+  run '(mul 28 (div 8 (add 8 6 (par 20 0))) (div 20 (add 20 0)))'
+  expect 16
+
+test exercise_3_89b_current_division
+  run '(mul 28 (div 8 (add 8 6 (par 20 5))) (div 20 (add 20 5)))'
+  expect 448/45
+
+test exercise_3_89c_current_division
+  run '(mul 28 (div 8 (add 8 6 (par 20 20))) (div 20 (add 20 20)))'
+  expect 14/3
+
+test exercise_3_89b_topology
+  run --rewrite-topology examples/exercise_3_89b.cir left 0
+  expect Rpar2 left 0 (par 8 (add 6 (par 20 5)))
+
+test exercise_3_89a_netlist_current
+  run --solve examples/exercise_3_89a.cir --voltage left 0 --voltage load 0 --current Vload
+  expect V left 0: 96
+  expect V load 0: 0
+  expect I Vload: 16
+
+test exercise_3_89b_netlist_current
+  run --solve examples/exercise_3_89b.cir --voltage left 0 --voltage load 0 --current Rload
+  expect V left 0: 1120/9
+  expect V load 0: 448/9
+  expect I Rload: 448/45
+
+test exercise_3_89c_netlist_current
+  run --solve examples/exercise_3_89c.cir --voltage left 0 --voltage load 0 --current Rload
+  expect V left 0: 448/3
+  expect V load 0: 280/3
+  expect I Rload: 14/3
+
+test exercise_3_90_repeated_current_division
+  run '(mul (div 225 (add 3 (par (par 100 25) (add 10 (par 60 30))))) (div (par 100 25) (add (par 100 25) (add 10 (par 60 30)))) (div 60 (add 60 30)))'
+  expect 4
+
+test exercise_3_90_topology
+  run --rewrite-topology examples/exercise_3_90.cir left 0
+  expect Rpar3 left 0 (par (add 10 (par 30 60)) (par 100 25))
+
+test exercise_3_90_netlist_current
+  run --solve examples/exercise_3_90.cir --voltage left 0 --voltage mid 0 --current R30 --current R60
+  expect V left 0: 180
+  expect V mid 0: 120
+  expect I R30: 4
+  expect I R60: 2
