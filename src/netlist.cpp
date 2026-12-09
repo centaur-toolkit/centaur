@@ -4,6 +4,7 @@
 
 #include <cctype>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -144,6 +145,8 @@ Circuit parse_netlist(const std::string& text) {
     std::istringstream input(text);
     std::string line;
     int line_number = 0;
+    // Component names are case-insensitive, as in SPICE.
+    std::map<std::string, int> first_lines;
 
     while (std::getline(input, line)) {
         ++line_number;
@@ -184,6 +187,18 @@ Circuit parse_netlist(const std::string& text) {
         }
 
         const ComponentType type = type_from_name(name);
+        std::string folded_name;
+        for (char ch : name) {
+            folded_name.push_back(
+                static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+        }
+        const auto [previous, inserted] = first_lines.emplace(folded_name, line_number);
+        if (!inserted) {
+            throw std::runtime_error("line " + std::to_string(line_number) +
+                                     ": duplicate component name '" + name +
+                                     "' (first defined on line " +
+                                     std::to_string(previous->second) + ")");
+        }
         if ((type == ComponentType::VoltageControlledVoltageSource ||
              type == ComponentType::VoltageControlledCurrentSource) &&
             !(fields >> control_positive >> control_negative)) {

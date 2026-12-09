@@ -12,6 +12,7 @@
 #include "centaur/topology.h"
 
 #include <cassert>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -252,6 +253,23 @@ void test_spice_suffixes() {
     const auto named = analog::parse_netlist(
         "V1 2a 0 5\nR1 2a 0 1k\n.constraint (eq (voltage 2a 0) Vx)\n");
     assert(analog::to_string(named.constraints.at(0)) == "(eq (voltage 2a 0) Vx)");
+}
+
+std::string netlist_error(const std::string& netlist) {
+    try {
+        analog::parse_netlist(netlist);
+    } catch (const std::runtime_error& error) {
+        return error.what();
+    }
+    return "";
+}
+
+void test_duplicate_component_names() {
+    assert(netlist_error("V1 a 0 10\nV1 b 0 5\nR1 a b 5\n") ==
+           "line 2: duplicate component name 'V1' (first defined on line 1)");
+    assert(netlist_error("* header\nR1 a 0 1\n\nr1 a 0 2\n") ==
+           "line 4: duplicate component name 'r1' (first defined on line 2)");
+    assert(netlist_error("R1 a 0 1\nR10 a 0 1\nR2 a 0 1\n").empty());
 }
 
 } // namespace
@@ -967,6 +985,7 @@ int main() {
     test_inequalities();
     test_degenerate_equations();
     test_spice_suffixes();
+    test_duplicate_component_names();
 
     return 0;
 }
