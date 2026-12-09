@@ -297,6 +297,16 @@ void test_singular_diagnostics() {
     assert(operating_point_error("V1 a 0 1\nR1 a b 1\nR2 b 0 1\n").empty());
 }
 
+// A port held by an ideal voltage source has zero Thevenin resistance.
+void test_thevenin_ideal_source_port() {
+    assert(thevenin_to_strings("V1 a 0 1\nR1 a b 1\nR2 b 0 1\n", "a", "0") ==
+           (std::pair<std::string, std::string>{"1", "0"}));
+    assert(thevenin_to_strings("V1 a 0 Vs\nR1 a b R1\nE1 b 0 a 0 k\n", "b", "0").second ==
+           "0");
+    assert(thevenin_to_strings("V1 a 0 1\nR1 a b 1\nR2 b 0 1\n", "b", "0") ==
+           (std::pair<std::string, std::string>{"0.5", "0.5"}));
+}
+
 } // namespace
 
 int main() {
@@ -1012,6 +1022,7 @@ int main() {
     test_spice_suffixes();
     test_duplicate_component_names();
     test_singular_diagnostics();
+    test_thevenin_ideal_source_port();
 
     return 0;
 }

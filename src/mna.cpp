@@ -407,14 +407,29 @@ TheveninResult solve_thevenin(const Circuit& circuit,
     const auto open_circuit = solve_mna(circuit, false, nullptr, nullptr, nullptr, nullptr);
     const Expr vth = voltage_between(open_circuit.voltages, positive, negative);
 
-    const auto test_solution =
-        solve_mna(circuit, true, nullptr, nullptr, &positive, &negative);
-    if (!test_solution.test_voltage_current.has_value()) {
-        throw std::runtime_error("internal error: missing test-source current");
+    // Rth from a 1 V test source across the port: Rth = -1 / I(test). That
+    // system is singular when an ideal voltage source already fixes the port
+    // voltage (Rth = 0); then inject a 1 A test current instead, for which
+    // Rth = V(port).
+    std::optional<Expr> rth;
+    try {
+        const auto test_solution =
+            solve_mna(circuit, true, nullptr, nullptr, &positive, &negative);
+        if (!test_solution.test_voltage_current.has_value()) {
+            throw std::logic_error("missing test-source current");
+        }
+        rth = make_neg(make_inv(*test_solution.test_voltage_current));
+    } catch (const std::runtime_error& voltage_error) {
+        try {
+            const auto injected =
+                solve_mna(circuit, true, &positive, &negative, nullptr, nullptr);
+            rth = voltage_between(injected.voltages, positive, negative);
+        } catch (const std::runtime_error&) {
+            throw voltage_error;
+        }
     }
-    const Expr rth = make_neg(make_inv(*test_solution.test_voltage_current));
 
-    return TheveninResult{vth, rth};
+    return TheveninResult{vth, *rth};
 }
 
 } // namespace analog
