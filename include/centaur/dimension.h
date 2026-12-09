@@ -4,7 +4,9 @@
 #include "centaur/rational.h"
 
 #include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -113,32 +115,58 @@ class DimensionAnalysis {
                                           Numbers numbers = Numbers::Unknown) const;
 
   private:
-    // sum of coefficient * unknown, plus a known dimension
+    // A dimension as a linear form: sum of coefficient * unknown, times a
+    // known dimension. Unknowns are symbols and internal ones (numbers and
+    // the results of unknown operators), whose names no symbol can have.
     struct Form {
         std::map<std::string, Rational> terms;
         Dimension constant;
+
+        static Form of(const std::string& unknown);
+        static Form of(const Dimension& dimension);
+        // *this = *this * other^factor
+        void combine(const Form& other, const Rational& factor);
+        Form power(const Rational& factor) const;
     };
 
-    std::map<std::string, Form> bound_;          // unknown -> its solved form
-    std::map<std::string, std::string> reasons_; // symbol -> what fixed it
-    std::vector<std::string> symbols_;
-    std::vector<std::string> literals_;          // literal unknowns, oldest first
-    int opaque_results_ = 0;                     // results of unknown operators
+    // One step of the undo log, so that a use that fails can be taken back
+    // without copying the analysis.
+    struct Step {
+        enum class Kind { Bound, Symbol, Reason } kind;
+        std::string name;
+    };
+    struct Mark {
+        std::size_t steps;
+        std::size_t numbers;
+        int results;
+    };
 
-    Form unknown(const std::string& name);
-    Form literal();
+    // Solved unknowns. A form may mention unknowns bound later; resolve()
+    // follows them, so binding never rewrites earlier entries.
+    std::map<std::string, Form> bound_;
+    std::map<std::string, std::string> reasons_; // symbol -> the use that bound it
+    std::set<std::string> symbols_;
+    std::vector<std::string> numbers_; // unknowns of numeric literals, oldest first
+    int results_ = 0;                  // unknowns of unknown operators' results
+    std::vector<Step> steps_;
+    // *this with the numbers still free taken as plain; built on demand.
+    mutable std::shared_ptr<const DimensionAnalysis> plain_;
+
+    Mark mark() const;
+    void undo_to(const Mark& mark);
+    template <class Action>
+    void guarded(Action&& action);
+
+    Form symbol(const std::string& name);
+    Form number();
     Form infer(const Expr& expr, const std::string& context);
-    void require_unguarded(const Expr& expr,
-                           const Dimension& dimension,
-                           const std::string& context);
-    Form resolve(Form form) const;
+    Form resolve(const Form& form) const;
     void equate(const Form& lhs,
                 const Form& rhs,
                 const std::string& context,
                 const Expr* subject);
-    bool try_bind(const Form& difference);
-    void note_reasons(const std::string& context);
-    DimensionAnalysis with_literal_defaults() const;
+    bool bind(const Form& difference, const std::string& context);
+    const DimensionAnalysis& plain() const;
     std::optional<Dimension> determined(const Form& form) const;
     std::string describe(const Form& form) const;
     std::string explain(const Expr& expr) const;

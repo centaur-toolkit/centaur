@@ -179,71 +179,123 @@ std::optional<Dimension> parse_dimension(const std::string& name) {
 
 // ------------------------------------------------------------- analysis
 
-DimensionAnalysis::Form DimensionAnalysis::unknown(const std::string& name) {
-    if (std::find(symbols_.begin(), symbols_.end(), name) == symbols_.end()) {
-        symbols_.push_back(name);
-    }
-    Form form;
-    form.terms[name] = Rational(1);
-    return form;
-}
-
-DimensionAnalysis::Form DimensionAnalysis::literal() {
-    // '#' cannot start a symbol that comes from a netlist value.
-    literals_.push_back("#" + std::to_string(literals_.size() + 1));
-    Form form;
-    form.terms[literals_.back()] = Rational(1);
-    return form;
-}
-
 namespace {
 
-template <class Form>
-Form combine(Form lhs, const Form& rhs, const Rational& factor) {
-    for (const auto& [name, coefficient] : rhs.terms) {
-        Rational& slot = lhs.terms[name];
-        slot = slot + coefficient * factor;
-        if (slot.is_zero()) {
-            lhs.terms.erase(name);
-        }
-    }
-    lhs.constant = lhs.constant * rhs.constant.power(factor);
-    return lhs;
-}
+// Internal unknowns are named like calls, which no atom can be.
+const char kNumberPrefix[] = "(number ";
+const char kResultPrefix[] = "(result ";
 
-template <class Form>
-Form scaled(const Form& form, const Rational& factor) {
-    return combine(Form{}, form, factor);
+bool is_internal(const std::string& name) {
+    return name.front() == '(';
 }
 
 } // namespace
 
-DimensionAnalysis::Form DimensionAnalysis::resolve(Form form) const {
+DimensionAnalysis::Form DimensionAnalysis::Form::of(const std::string& unknown) {
+    Form form;
+    form.terms[unknown] = Rational(1);
+    return form;
+}
+
+DimensionAnalysis::Form DimensionAnalysis::Form::of(const Dimension& dimension) {
+    Form form;
+    form.constant = dimension;
+    return form;
+}
+
+void DimensionAnalysis::Form::combine(const Form& other, const Rational& factor) {
+    for (const auto& [name, coefficient] : other.terms) {
+        Rational& slot = terms[name];
+        slot = slot + coefficient * factor;
+        if (slot.is_zero()) {
+            terms.erase(name);
+        }
+    }
+    constant = constant * other.constant.power(factor);
+}
+
+DimensionAnalysis::Form DimensionAnalysis::Form::power(const Rational& factor) const {
     Form result;
-    result.constant = form.constant;
+    result.combine(*this, factor);
+    return result;
+}
+
+DimensionAnalysis::Mark DimensionAnalysis::mark() const {
+    return Mark{steps_.size(), numbers_.size(), results_};
+}
+
+void DimensionAnalysis::undo_to(const Mark& mark) {
+    while (steps_.size() > mark.steps) {
+        const Step& step = steps_.back();
+        switch (step.kind) {
+        case Step::Kind::Bound:
+            bound_.erase(step.name);
+            break;
+        case Step::Kind::Symbol:
+            symbols_.erase(step.name);
+            break;
+        case Step::Kind::Reason:
+            reasons_.erase(step.name);
+            break;
+        }
+        steps_.pop_back();
+    }
+    numbers_.resize(mark.numbers);
+    results_ = mark.results;
+}
+
+// Runs a use of the analysis so that it either takes effect completely or,
+// if it throws, not at all.
+template <class Action>
+void DimensionAnalysis::guarded(Action&& action) {
+    plain_.reset();
+    const Mark start = mark();
+    try {
+        action();
+    } catch (...) {
+        undo_to(start);
+        throw;
+    }
+    steps_.clear();
+}
+
+DimensionAnalysis::Form DimensionAnalysis::symbol(const std::string& name) {
+    if (symbols_.insert(name).second) {
+        steps_.push_back(Step{Step::Kind::Symbol, name});
+    }
+    return Form::of(name);
+}
+
+DimensionAnalysis::Form DimensionAnalysis::number() {
+    numbers_.push_back(kNumberPrefix + std::to_string(numbers_.size() + 1) + ")");
+    return Form::of(numbers_.back());
+}
+
+DimensionAnalysis::Form DimensionAnalysis::resolve(const Form& form) const {
+    Form result = Form::of(form.constant);
     for (const auto& [name, coefficient] : form.terms) {
         const auto found = bound_.find(name);
         if (found == bound_.end()) {
-            Form single;
-            single.terms[name] = Rational(1);
-            result = combine(std::move(result), single, coefficient);
+            result.combine(Form::of(name), coefficient);
         } else {
-            // Bound forms are kept fully resolved.
-            result = combine(std::move(result), found->second, coefficient);
+            result.combine(resolve(found->second), coefficient);
         }
     }
     return result;
 }
 
-bool DimensionAnalysis::try_bind(const Form& difference) {
-    // difference == 0. Solve for a literal when there is one, so that
-    // symbols stay free for later, more informative constraints.
+// Makes the resolved form `difference` equal to the dimensionless form by
+// solving for one of its unknowns; false when it has none and is not
+// dimensionless. `context` is recorded as the reason for a symbol it binds.
+bool DimensionAnalysis::bind(const Form& difference, const std::string& context) {
     if (difference.terms.empty()) {
         return difference.constant.is_dimensionless();
     }
+    // Solve for an internal unknown when there is one, so that symbols stay
+    // free for later, more informative uses.
     auto chosen = difference.terms.begin();
     for (auto it = difference.terms.begin(); it != difference.terms.end(); ++it) {
-        if (it->first.front() == '#') {
+        if (is_internal(it->first)) {
             chosen = it;
             break;
         }
@@ -252,17 +304,11 @@ bool DimensionAnalysis::try_bind(const Form& difference) {
     const Rational coefficient = chosen->second;
     Form rest = difference;
     rest.terms.erase(name);
-    const Form solved = scaled(rest, Rational(-1) / coefficient);
-
-    for (auto& [bound_name, form] : bound_) {
-        const auto found = form.terms.find(name);
-        if (found != form.terms.end()) {
-            const Rational factor = found->second;
-            form.terms.erase(found);
-            form = combine(std::move(form), solved, factor);
-        }
+    bound_[name] = rest.power(Rational(-1) / coefficient);
+    steps_.push_back(Step{Step::Kind::Bound, name});
+    if (!is_internal(name) && !context.empty() && reasons_.emplace(name, context).second) {
+        steps_.push_back(Step{Step::Kind::Reason, name});
     }
-    bound_[name] = solved;
     return true;
 }
 
@@ -286,9 +332,7 @@ std::string DimensionAnalysis::explain(const Expr& expr) const {
     collect_symbols(expr, names);
     std::string text;
     for (const auto& name : names) {
-        Form form;
-        form.terms[name] = Rational(1);
-        const auto dimension = determined(form);
+        const auto dimension = determined(Form::of(name));
         if (!dimension.has_value()) {
             continue;
         }
@@ -301,63 +345,46 @@ std::string DimensionAnalysis::explain(const Expr& expr) const {
     return text;
 }
 
-void DimensionAnalysis::note_reasons(const std::string& context) {
-    for (const auto& name : symbols_) {
-        if (reasons_.count(name) != 0) {
-            continue;
-        }
-        Form form;
-        form.terms[name] = Rational(1);
-        if (determined(form).has_value()) {
-            reasons_[name] = context;
-        }
-    }
-}
-
 void DimensionAnalysis::equate(const Form& lhs,
                                const Form& rhs,
                                const std::string& context,
                                const Expr* subject) {
-    const Form difference = resolve(combine(lhs, rhs, Rational(-1)));
-    if (!try_bind(difference)) {
-        std::string message = "dimension mismatch in " + context + ": ";
-        if (subject != nullptr) {
-            message += to_string(*subject) + " combines ";
-        }
-        message += describe(lhs) + " with " + describe(rhs);
-        if (subject != nullptr) {
-            message += explain(*subject);
-        }
-        throw DimensionError(message);
+    Form difference = lhs;
+    difference.combine(rhs, Rational(-1));
+    if (bind(resolve(difference), context)) {
+        return;
     }
-    note_reasons(context);
+    std::string message = "dimension mismatch in " + context + ": ";
+    if (subject != nullptr) {
+        message += to_string(*subject) + " combines ";
+    }
+    message += describe(lhs) + " with " + describe(rhs);
+    if (subject != nullptr) {
+        message += explain(*subject);
+    }
+    throw DimensionError(message);
 }
 
 DimensionAnalysis::Form DimensionAnalysis::infer(const Expr& expr,
                                                  const std::string& context) {
     if (expr.is_atom()) {
         Rational value;
-        return numeric_value(expr, value) ? literal() : unknown(expr.op);
+        return numeric_value(expr, value) ? number() : symbol(expr.op);
     }
 
     const std::string& op = expr.op;
     const std::size_t arity = expr.args.size();
-    Form known;
     if (op == "current") {
-        known.constant = dimensions::current();
-        return known;
+        return Form::of(dimensions::current());
     }
     if (op == "voltage") {
-        known.constant = dimensions::voltage();
-        return known;
+        return Form::of(dimensions::voltage());
     }
     if (op == "power") {
-        known.constant = dimensions::power();
-        return known;
+        return Form::of(dimensions::power());
     }
     if (op == "rth") {
-        known.constant = dimensions::resistance();
-        return known;
+        return Form::of(dimensions::resistance());
     }
 
     if (op == "add" || op == "ser" || op == "par" || (op == "sub" && arity == 2)) {
@@ -371,22 +398,23 @@ DimensionAnalysis::Form DimensionAnalysis::infer(const Expr& expr,
     if (op == "mul") {
         Form total;
         for (const auto& arg : expr.args) {
-            total = combine(std::move(total), infer(arg, context), Rational(1));
+            total.combine(infer(arg, context), Rational(1));
         }
         return total;
     }
     if (op == "div" && arity == 2) {
-        return combine(infer(expr.args[0], context), infer(expr.args[1], context),
-                       Rational(-1));
+        Form quotient = infer(expr.args[0], context);
+        quotient.combine(infer(expr.args[1], context), Rational(-1));
+        return quotient;
     }
     if (op == "neg" && arity == 1) {
         return infer(expr.args[0], context);
     }
     if (op == "inv" && arity == 1) {
-        return scaled(infer(expr.args[0], context), Rational(-1));
+        return infer(expr.args[0], context).power(Rational(-1));
     }
     if (op == "sqrt" && arity == 1) {
-        return scaled(infer(expr.args[0], context), Rational(BigInt(1), BigInt(2)));
+        return infer(expr.args[0], context).power(Rational(BigInt(1), BigInt(2)));
     }
     if (op == "vdiv" && arity == 3) {
         // input * bottom / (top + bottom): top and bottom alike.
@@ -396,112 +424,94 @@ DimensionAnalysis::Form DimensionAnalysis::infer(const Expr& expr,
     }
     if (is_relation(op) && arity == 2) {
         equate(infer(expr.args[0], context), infer(expr.args[1], context), context, &expr);
-        return known; // a truth value: dimensionless
+        return Form(); // a truth value: dimensionless
     }
 
     // An operator this analysis does not know: check inside its arguments,
-    // and give the result an unknown of its own.
+    // and give the result an unknown of its own. Unlike a number's, it is
+    // never assumed dimensionless.
     for (const auto& arg : expr.args) {
         infer(arg, context);
     }
-    // Not recorded as a literal: it must not default to a plain number.
-    known.terms["#result" + std::to_string(++opaque_results_)] = Rational(1);
-    return known;
+    return Form::of(kResultPrefix + std::to_string(++results_) + ")");
 }
 
-void DimensionAnalysis::declare(const std::string& symbol,
+void DimensionAnalysis::declare(const std::string& name,
                                 const Dimension& dimension,
                                 const std::string& context) {
-    const Form form = unknown(symbol);
-    const auto found = determined(form);
-    if (found.has_value() && *found != dimension) {
-        std::string message = "dimension mismatch in " + context + ": " + symbol +
-                              " is declared " + with_article(dimension) + " but is " +
-                              with_article(*found);
-        const auto reason = reasons_.find(symbol);
-        if (reason != reasons_.end()) {
-            message += " (" + reason->second + ")";
+    guarded([&] {
+        const Form form = symbol(name);
+        const auto found = determined(form);
+        if (found.has_value() && *found != dimension) {
+            std::string message = "dimension mismatch in " + context + ": " + name +
+                                  " is declared " + with_article(dimension) + " but is " +
+                                  with_article(*found);
+            const auto reason = reasons_.find(name);
+            if (reason != reasons_.end()) {
+                message += " (" + reason->second + ")";
+            }
+            throw DimensionError(message);
         }
-        throw DimensionError(message);
-    }
-    Form required;
-    required.constant = dimension;
-    equate(form, required, context, nullptr);
+        equate(form, Form::of(dimension), context, nullptr);
+    });
 }
 
 void DimensionAnalysis::require(const Expr& expr,
                                 const Dimension& dimension,
                                 const std::string& context) {
-    // A use that fails must not leave half of its constraints behind.
-    const DimensionAnalysis before = *this;
-    try {
-        require_unguarded(expr, dimension, context);
-    } catch (...) {
-        *this = before;
-        throw;
-    }
-}
-
-void DimensionAnalysis::require_unguarded(const Expr& expr,
-                                          const Dimension& dimension,
-                                          const std::string& context) {
-    const Form form = infer(expr, context);
-    const auto found = determined(form);
-    if (found.has_value() && *found != dimension) {
-        throw DimensionError("dimension mismatch in " + context + ": it must be " +
-                             with_article(dimension) + ", but " + to_string(expr) +
-                             " is " + with_article(*found) + explain(expr));
-    }
-    Form required;
-    required.constant = dimension;
-    equate(form, required, context, &expr);
+    guarded([&] {
+        const Form form = infer(expr, context);
+        const auto found = determined(form);
+        if (found.has_value() && *found != dimension) {
+            throw DimensionError("dimension mismatch in " + context + ": it must be " +
+                                 with_article(dimension) + ", but " + to_string(expr) +
+                                 " is " + with_article(*found) + explain(expr));
+        }
+        equate(form, Form::of(dimension), context, &expr);
+    });
 }
 
 void DimensionAnalysis::check(const Expr& expr, const std::string& context) {
-    const DimensionAnalysis before = *this;
-    try {
-        infer(expr, context);
-    } catch (...) {
-        *this = before;
-        throw;
-    }
+    guarded([&] { infer(expr, context); });
 }
 
 std::vector<std::string> DimensionAnalysis::symbols() const {
-    std::vector<std::string> sorted = symbols_;
-    std::sort(sorted.begin(), sorted.end());
-    return sorted;
+    return {symbols_.begin(), symbols_.end()};
 }
 
-// A copy in which every literal that the constraints leave free is a plain
-// number. Oldest first; one that cannot be dimensionless any more stays.
-DimensionAnalysis DimensionAnalysis::with_literal_defaults() const {
-    DimensionAnalysis copy = *this;
-    for (const auto& name : literals_) {
-        Form form;
-        form.terms[name] = Rational(1);
-        copy.try_bind(copy.resolve(form));
+// The analysis with every number that the constraints leave free taken as a
+// plain number: oldest first, and one that cannot be dimensionless any more
+// stays as it is. Computed once and kept until the next use.
+const DimensionAnalysis& DimensionAnalysis::plain() const {
+    if (plain_ == nullptr) {
+        auto copy = std::make_shared<DimensionAnalysis>(*this);
+        copy->plain_.reset();
+        for (const auto& name : numbers_) {
+            copy->bind(copy->resolve(Form::of(name)), "");
+        }
+        copy->steps_.clear();
+        plain_ = std::move(copy);
     }
-    return copy;
+    return *plain_;
 }
 
-std::optional<Dimension> DimensionAnalysis::dimension_of(const std::string& symbol,
+std::optional<Dimension> DimensionAnalysis::dimension_of(const std::string& name,
                                                         Numbers numbers) const {
-    if (std::find(symbols_.begin(), symbols_.end(), symbol) == symbols_.end()) {
+    if (symbols_.count(name) == 0) {
         return std::nullopt;
     }
-    Form form;
-    form.terms[symbol] = Rational(1);
-    return numbers == Numbers::Plain ? with_literal_defaults().determined(form)
-                                     : determined(form);
+    return numbers == Numbers::Plain ? plain().determined(Form::of(name))
+                                     : determined(Form::of(name));
 }
 
 std::optional<Dimension> DimensionAnalysis::dimension_of(const Expr& expr,
                                                         Numbers numbers) const {
+    // Inferring adds constraints, so work on a copy and discard it.
     DimensionAnalysis copy = *this;
+    copy.plain_.reset();
     try {
         const Form form = copy.infer(expr, "expression");
-        return numbers == Numbers::Plain ? copy.with_literal_defaults().determined(form)
+        return numbers == Numbers::Plain ? copy.plain().determined(form)
                                          : copy.determined(form);
     } catch (const DimensionError&) {
         return std::nullopt;

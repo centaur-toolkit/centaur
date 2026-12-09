@@ -315,8 +315,7 @@ Dimension value_dimension(ComponentType type) {
     return dimensions::dimensionless(); // a gain
 }
 
-DimensionAnalysis analyze_dimensions(const Circuit& circuit,
-                                     const std::vector<Expr>& extra_constraints) {
+DimensionAnalysis analyze_dimensions(const Circuit& circuit) {
     DimensionAnalysis analysis;
     const auto at_line = [](int line) {
         return line > 0 ? " (line " + std::to_string(line) + ")" : std::string();
@@ -331,9 +330,6 @@ DimensionAnalysis analyze_dimensions(const Circuit& circuit,
     }
     for (const auto& constraint : circuit.constraints) {
         analysis.check(constraint, "a .constraint");
-    }
-    for (const auto& constraint : extra_constraints) {
-        analysis.check(constraint, "a constraint");
     }
     return analysis;
 }

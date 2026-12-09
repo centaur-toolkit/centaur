@@ -66,9 +66,9 @@ std::string circuit_to_netlist(const Circuit& circuit);
 Dimension value_dimension(ComponentType type);
 
 // Infers and checks the dimensions of the circuit's symbols from its `.type`
-// declarations, the role of each component value, and its constraints,
-// followed by `extra_constraints`. Throws DimensionError on a mismatch.
-DimensionAnalysis analyze_dimensions(const Circuit& circuit,
-                                     const std::vector<Expr>& extra_constraints = {});
+// declarations, the role of each component value, and its constraints.
+// Throws DimensionError on a mismatch. Further expressions can be checked
+// against the same symbols with the returned analysis.
+DimensionAnalysis analyze_dimensions(const Circuit& circuit);
 
 } // namespace analog

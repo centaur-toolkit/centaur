@@ -41,8 +41,7 @@ analog::Circuit load_circuit(const std::string& path) {
 }
 
 // Checks constraints given on the command line against the netlist's
-// symbols. With `has_rth` the constraint may refer to the Thevenin resistance
-// as Rth.
+// symbols. With `has_rth` they may refer to the Thevenin resistance as Rth.
 void check_constraint_dimensions(const analog::Circuit& circuit,
                                  const std::vector<analog::Expr>& constraints,
                                  bool has_rth = false) {

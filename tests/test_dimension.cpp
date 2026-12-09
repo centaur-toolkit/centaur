@@ -272,12 +272,14 @@ void test_netlist_types() {
     assert(analog::parse_netlist(printed).declarations.size() == 3);
     assert(analog::rewrite_topology(circuit, {"out"}).circuit.declarations.size() == 3);
 
-    // Extra constraints are checked against the circuit's symbols.
+    // Further constraints can be checked against the circuit's symbols.
     assert(any_error_of([&] {
-               analog::analyze_dimensions(circuit, {parse("(lt (voltage out 0) Vin)")});
+               analog::analyze_dimensions(circuit).check(parse("(lt (voltage out 0) Vin)"),
+                                                         "a constraint");
            }).empty());
     expect(any_error_of([&] {
-               analog::analyze_dimensions(circuit, {parse("(lt (voltage out 0) R1)")});
+               analog::analyze_dimensions(circuit).check(parse("(lt (voltage out 0) R1)"),
+                                                         "a constraint");
            }),
            "dimension mismatch in a constraint: (lt (voltage out 0) R1) combines a voltage "
            "with a resistance\n  R1 is a resistance (the value of R1 (line 5))");
@@ -373,6 +375,47 @@ void test_solutions_have_the_right_dimensions() {
     assert(*analysis.dimension_of(thevenin.rth, Numbers::Plain) == dim::resistance());
 }
 
+// Internal unknowns cannot collide with symbols, whatever those are called.
+void test_symbol_names() {
+    DimensionAnalysis analysis;
+    analysis.require(parse("#1"), dim::voltage(), "value of V1");
+    // The 5 here is the first number seen; it is not the symbol #1.
+    expect(error_of([&] {
+               analysis.require(parse("(add #1 5)"), dim::resistance(), "value of R1");
+           }),
+           "dimension mismatch in value of R1: it must be a resistance, but (add #1 5) is "
+           "a voltage\n  #1 is a voltage (value of V1)");
+    analysis.require(parse("(add x 5)"), dim::resistance(), "value of R2");
+    expect(dimension_name(analysis, "x"), "resistance");
+    expect(dimension_name(analysis, "#1"), "voltage");
+}
+
+// The analysis stays fast on large inputs: each use costs about what it
+// touches, with no copying or rescanning of what came before.
+void test_scale() {
+    DimensionAnalysis analysis;
+    const int count = 1500;
+    for (int i = 0; i < count; ++i) {
+        const std::string k = std::to_string(i);
+        analysis.require(parse("(add Rs" + k + " " + std::to_string(10 + i) + ")"),
+                         dim::resistance(), "value of R" + k);
+    }
+    // A long chain of equalities, anchored only at its far end.
+    for (int i = 0; i + 1 < count; ++i) {
+        analysis.check(parse("(eq v" + std::to_string(i) + " v" + std::to_string(i + 1) + ")"),
+                       "constraint");
+    }
+    expect(dimension_name(analysis, "v0"), "<undetermined>");
+    analysis.declare("v" + std::to_string(count - 1), dim::voltage(), "declaration");
+    expect(dimension_name(analysis, "v0"), "voltage");
+    expect(dimension_name(analysis, "v" + std::to_string(count / 2)), "voltage");
+    expect(dimension_name(analysis, "Rs" + std::to_string(count - 1)), "resistance");
+    assert(analysis.symbols().size() == static_cast<std::size_t>(2 * count));
+    // A late mismatch is still found, and taken back cleanly.
+    assert(!error_of([&] { analysis.check(parse("(eq v7 Rs9)"), "constraint"); }).empty());
+    expect(dimension_name(analysis, "v7"), "voltage");
+}
+
 } // namespace
 
 int main() {
@@ -381,6 +424,8 @@ int main() {
     test_literals();
     test_observables_and_relations();
     test_errors();
+    test_symbol_names();
+    test_scale();
     test_netlist_types();
     test_solutions_have_the_right_dimensions();
     return 0;
