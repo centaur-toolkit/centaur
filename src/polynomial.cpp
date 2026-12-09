@@ -415,35 +415,84 @@ std::uint64_t mod_inverse(std::uint64_t value) {
     return mod_power(value, kPrime - 2);
 }
 
-// Image of an integer-coefficient polynomial under: reduce coefficients mod
-// kPrime and evaluate every variable except `variable` at a fixed point.
-// Returns the coefficients of the univariate image by degree.
-std::vector<std::uint64_t> modular_image(const Polynomial& polynomial,
-                                         int variable,
-                                         unsigned attempt) {
-    std::vector<std::uint64_t> image(
-        static_cast<std::size_t>(polynomial.degree_in(variable)) + 1, 0);
+std::size_t slot_of(const std::vector<int>& variables, int id) {
+    const auto found = std::lower_bound(variables.begin(), variables.end(), id);
+    if (found == variables.end() || *found != id) {
+        return variables.size();
+    }
+    return static_cast<std::size_t>(found - variables.begin());
+}
+
+// Degree of `polynomial` in each of the sorted `variables`.
+std::vector<int> degrees_in(const Polynomial& polynomial, const std::vector<int>& variables) {
+    std::vector<int> degrees(variables.size(), 0);
     for (const auto& [monomial, coefficient] : polynomial.terms()) {
-        std::uint64_t value =
-            coefficient.numerator().mod(static_cast<std::uint32_t>(kPrime));
         for (const auto& [id, exponent] : monomial) {
-            if (id == variable) {
-                continue;
+            const std::size_t slot = slot_of(variables, id);
+            if (slot != variables.size()) {
+                degrees[slot] = std::max(degrees[slot], exponent);
             }
+        }
+    }
+    return degrees;
+}
+
+// Univariate images of an integer-coefficient polynomial, one per entry of
+// the sorted `variables`: coefficients are reduced mod kPrime and every other
+// variable is evaluated at a fixed point. Image i holds the coefficients by
+// degree in variables[i]. All images come from one pass over the terms: a
+// term's contribution to the image in one of its own variables is the product
+// of its other factors, taken from prefix and suffix products.
+std::vector<std::vector<std::uint64_t>> modular_images(const Polynomial& polynomial,
+                                                       const std::vector<int>& variables,
+                                                       unsigned attempt) {
+    std::vector<std::vector<std::uint64_t>> images(variables.size(),
+                                                   std::vector<std::uint64_t>(1, 0));
+    std::vector<std::uint64_t> containing(variables.size(), 0);
+    std::uint64_t total = 0;
+    std::vector<std::uint64_t> prefix;
+    std::vector<std::uint64_t> values;
+    for (const auto& [monomial, coefficient] : polynomial.terms()) {
+        const std::uint64_t scalar =
+            coefficient.numerator().mod(static_cast<std::uint32_t>(kPrime));
+        values.clear();
+        prefix.assign(1, scalar);
+        for (const auto& [id, exponent] : monomial) {
             // A fixed, well-spread non-zero point per variable and attempt.
             const std::uint64_t point =
                 1 + (static_cast<std::uint64_t>(id) * 2654435761ULL +
                      static_cast<std::uint64_t>(attempt + 1) * 1000003ULL) %
                         (kPrime - 1);
-            value = value * mod_power(point, static_cast<std::uint64_t>(exponent)) % kPrime;
+            values.push_back(mod_power(point, static_cast<std::uint64_t>(exponent)));
+            prefix.push_back(prefix.back() * values.back() % kPrime);
         }
-        auto& slot = image[static_cast<std::size_t>(exponent_of(monomial, variable))];
-        slot = (slot + value) % kPrime;
+        const std::uint64_t term_value = prefix.back();
+        total = (total + term_value) % kPrime;
+
+        std::uint64_t suffix = 1;
+        for (std::size_t i = monomial.size(); i-- > 0;) {
+            const std::size_t slot = slot_of(variables, monomial[i].first);
+            if (slot != variables.size()) {
+                auto& image = images[slot];
+                const auto degree = static_cast<std::size_t>(monomial[i].second);
+                if (image.size() <= degree) {
+                    image.resize(degree + 1, 0);
+                }
+                image[degree] = (image[degree] + prefix[i] * suffix) % kPrime;
+                containing[slot] = (containing[slot] + term_value) % kPrime;
+            }
+            suffix = suffix * values[i] % kPrime;
+        }
     }
-    while (!image.empty() && image.back() == 0) {
-        image.pop_back();
+    for (std::size_t slot = 0; slot < variables.size(); ++slot) {
+        // Terms without the variable contribute their whole value at degree 0.
+        auto& image = images[slot];
+        image[0] = (image[0] + total + kPrime - containing[slot]) % kPrime;
+        while (!image.empty() && image.back() == 0) {
+            image.pop_back();
+        }
     }
-    return image;
+    return images;
 }
 
 // Degree of the gcd of two univariate polynomials over the field of kPrime
@@ -466,27 +515,38 @@ std::size_t modular_gcd_degree(std::vector<std::uint64_t> a, std::vector<std::ui
     return a.empty() ? 0 : a.size() - 1;
 }
 
-// An upper bound on the degree in `variable` of gcd(a, b), for primitive
-// (integer-coefficient) a and b. Reducing mod a prime and evaluating the
-// other variables is a ring homomorphism, so the gcd's image divides the gcd
-// of the images; and the gcd keeps its degree wherever the leading
-// coefficient of `a` survives, because its own leading coefficient divides
-// that one. An unlucky image only makes the bound weaker, never wrong.
-int gcd_degree_bound(const Polynomial& a, const Polynomial& b, int variable) {
-    const int a_degree = a.degree_in(variable);
-    int bound = std::min(a_degree, b.degree_in(variable));
-    for (unsigned attempt = 0; attempt < 3 && bound > 0; ++attempt) {
-        const auto a_image = modular_image(a, variable, attempt);
-        if (a_image.size() != static_cast<std::size_t>(a_degree) + 1) {
-            continue; // the leading coefficient vanished in this image
-        }
-        const auto b_image = modular_image(b, variable, attempt);
-        if (b_image.empty()) {
-            continue;
-        }
-        bound = std::min(bound, static_cast<int>(modular_gcd_degree(a_image, b_image)));
+// Upper bounds on the degree of gcd(a, b) in each of the sorted `variables`,
+// for primitive (integer-coefficient) a and b. Reducing mod a prime and
+// evaluating the other variables is a ring homomorphism, so the gcd's image
+// divides the gcd of the images; and the gcd keeps its degree wherever the
+// leading coefficient of `a` survives, because its own leading coefficient
+// divides that one. An unlucky image only makes a bound weaker, never wrong.
+std::vector<int> gcd_degree_bounds(const Polynomial& a,
+                                   const Polynomial& b,
+                                   const std::vector<int>& variables,
+                                   const std::vector<int>& a_degrees,
+                                   const std::vector<int>& b_degrees) {
+    std::vector<int> bounds(variables.size());
+    for (std::size_t slot = 0; slot < variables.size(); ++slot) {
+        bounds[slot] = std::min(a_degrees[slot], b_degrees[slot]);
     }
-    return bound;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        if (std::all_of(bounds.begin(), bounds.end(), [](int bound) { return bound == 0; })) {
+            break;
+        }
+        const auto a_images = modular_images(a, variables, attempt);
+        const auto b_images = modular_images(b, variables, attempt);
+        for (std::size_t slot = 0; slot < variables.size(); ++slot) {
+            if (bounds[slot] == 0 || b_images[slot].empty() ||
+                a_images[slot].size() != static_cast<std::size_t>(a_degrees[slot]) + 1) {
+                continue; // nothing to learn, or a leading coefficient vanished
+            }
+            bounds[slot] = std::min(
+                bounds[slot],
+                static_cast<int>(modular_gcd_degree(a_images[slot], b_images[slot])));
+        }
+    }
+    return bounds;
 }
 
 // gcd of two polynomials that are primitive as polynomials in `variable`,
@@ -547,6 +607,14 @@ Polynomial Polynomial::gcd(const Polynomial& lhs, const Polynomial& rhs) {
     if (a == b) {
         return monomial_part * a;
     }
+    // One operand dividing the other is the usual case between denominators
+    // in elimination (D and D x), and an exact division that fails stops at
+    // the first leading term that does not match.
+    const Polynomial& fewer = a.term_count() <= b.term_count() ? a : b;
+    const Polynomial& more = a.term_count() <= b.term_count() ? b : a;
+    if (divide_exact(more, fewer).has_value()) {
+        return monomial_part * fewer;
+    }
 
     const std::set<int> a_variables = a.variables();
     const std::set<int> b_variables = b.variables();
@@ -560,19 +628,21 @@ Polynomial Polynomial::gcd(const Polynomial& lhs, const Polynomial& rhs) {
 
     // Degree bounds from univariate images settle the common coprime case
     // without any remainder sequence, and pick the cheapest main variable.
+    const std::vector<int> a_degrees = degrees_in(a, shared);
+    const std::vector<int> b_degrees = degrees_in(b, shared);
+    const std::vector<int> bounds = gcd_degree_bounds(a, b, shared, a_degrees, b_degrees);
     int main_variable = -1;
     int main_degree = 0;
     int main_bound = 0;
-    for (int candidate : shared) {
-        const int bound = gcd_degree_bound(a, b, candidate);
-        if (bound == 0) {
+    for (std::size_t slot = 0; slot < shared.size(); ++slot) {
+        if (bounds[slot] == 0) {
             continue;
         }
-        const int degree = std::max(a.degree_in(candidate), b.degree_in(candidate));
+        const int degree = std::max(a_degrees[slot], b_degrees[slot]);
         if (main_variable < 0 || degree < main_degree) {
-            main_variable = candidate;
+            main_variable = shared[slot];
             main_degree = degree;
-            main_bound = bound;
+            main_bound = bounds[slot];
         }
     }
     if (main_variable < 0) {
