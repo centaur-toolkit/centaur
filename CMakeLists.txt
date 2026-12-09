@@ -2226,7 +2226,7 @@ set_tests_properties(
     exercise_3_84_topology
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-        "Rpar1 out 0 \\(par 20 R\\)"
+        "Rpar1 out 0 \\(par 20 R\\)[\r\n]+\\.constraint \\(eq \\(voltage out 0\\) 120\\)[\r\n]*$"
 )
 
 add_test(
@@ -2290,7 +2290,7 @@ set_tests_properties(
     exercise_3_86_topology
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-        "^Vth1 src 0 \\(vdiv Vs 10 55\\)[\r\n]+Rser1 src bulb \\(add 40 \\(par 10 55\\)\\)[\r\n]+Rpar1 bulb 0 \\(par 240 60\\)[\r\n]*$"
+        "^Vth1 src 0 \\(vdiv Vs 10 55\\)[\r\n]+Rser1 src bulb \\(add 40 \\(par 10 55\\)\\)[\r\n]+Rpar1 bulb 0 \\(par 240 60\\)[\r\n]+\\.constraint \\(eq \\(voltage bulb 0\\) 120\\)[\r\n]*$"
 )
 
 add_test(

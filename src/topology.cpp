@@ -981,6 +981,9 @@ TopologyRewriteResult rewrite_topology(
         total.iterations = 64;
     }
 
+    // The rules rebuild the component list; constraints are about the
+    // circuit's observables and carry over unchanged.
+    total.circuit.constraints = circuit.constraints;
     return total;
 }
 

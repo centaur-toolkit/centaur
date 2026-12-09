@@ -349,6 +349,24 @@ void test_saturation_node_limit() {
     assert(!analog::saturate(small, blowup, 100, 2000).hit_node_limit);
 }
 
+// Constraints describe the circuit's observables and survive rewriting,
+// whether or not a rule fires.
+void test_topology_keeps_constraints() {
+    const std::string constraint = ".constraint (eq (voltage out 0) 2)\n";
+    const auto merged = analog::rewrite_topology(
+        analog::parse_netlist("V1 in 0 10\nR1 in out R\nR2 out 0 5\nR3 out 0 5\n" + constraint),
+        {"out"});
+    assert(merged.merged_parallel_resistor_groups == 1);
+    assert(merged.circuit.constraints.size() == 1);
+    assert(analog::circuit_to_netlist(merged.circuit).find(constraint) != std::string::npos);
+
+    const auto untouched = analog::rewrite_topology(
+        analog::parse_netlist("V1 in 0 10\nR1 in out R\nR2 out 0 5\n" + constraint),
+        {"in", "out"});
+    assert(untouched.removed_components == 0);
+    assert(untouched.circuit.constraints.size() == 1);
+}
+
 // Nested sums and products print flat: association is not information.
 void test_flat_display() {
     const auto shown = [](const std::string& text) {
@@ -1084,6 +1102,7 @@ int main() {
     test_parser_rejects_empty_calls();
     test_saturation_node_limit();
     test_flat_display();
+    test_topology_keeps_constraints();
 
     return 0;
 }
