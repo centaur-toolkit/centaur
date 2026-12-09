@@ -57,6 +57,12 @@ Expr parse_at(const std::vector<std::string>& tokens, std::size_t& pos) {
             throw std::runtime_error("missing ')' in expression");
         }
         ++pos;
+        if (args.empty()) {
+            // An Expr without arguments is an atom, so "(R1)" would silently
+            // mean "R1" and "(par)" the symbol "par".
+            throw std::runtime_error("'(" + op + ")' has no arguments; write '" + op +
+                                     "' for an atom");
+        }
         return call(std::move(op), std::move(args));
     }
 

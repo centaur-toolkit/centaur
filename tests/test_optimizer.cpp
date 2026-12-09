@@ -307,6 +307,23 @@ void test_thevenin_ideal_source_port() {
            (std::pair<std::string, std::string>{"0.5", "0.5"}));
 }
 
+std::string parse_error(const std::string& text) {
+    try {
+        analog::parse_expr(text);
+    } catch (const std::runtime_error& error) {
+        return error.what();
+    }
+    return "";
+}
+
+void test_parser_rejects_empty_calls() {
+    assert(parse_error("(R1)") == "'(R1)' has no arguments; write 'R1' for an atom");
+    assert(parse_error("(add (par) 1)") == "'(par)' has no arguments; write 'par' for an atom");
+    assert(parse_error("()") == "invalid operator in expression");
+    assert(parse_error("(neg R1)").empty());
+    assert(parse_error("R1").empty());
+}
+
 } // namespace
 
 int main() {
@@ -1023,6 +1040,7 @@ int main() {
     test_duplicate_component_names();
     test_singular_diagnostics();
     test_thevenin_ideal_source_port();
+    test_parser_rejects_empty_calls();
 
     return 0;
 }
