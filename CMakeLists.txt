@@ -25,6 +25,7 @@ add_library(centaur_core
     src/analog_rules.cpp
     src/canonical.cpp
     src/constraint.cpp
+    src/dimension.cpp
     src/egraph.cpp
     src/expr.cpp
     src/format.cpp
@@ -57,6 +58,7 @@ centaur_unit_test(centaur_rational_tests tests/test_rational.cpp)
 centaur_unit_test(centaur_polynomial_tests tests/test_polynomial.cpp)
 centaur_unit_test(centaur_canonical_tests tests/test_canonical.cpp)
 centaur_unit_test(centaur_format_tests tests/test_format.cpp)
+centaur_unit_test(centaur_dimension_tests tests/test_dimension.cpp)
 
 # The remaining tests are named cases kept in a file. Their names are read out
 # of that file at configure time, so that every case is a CTest test of its own
