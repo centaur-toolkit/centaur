@@ -411,30 +411,12 @@ std::optional<RationalPolynomial> rational_from_expr(
     return std::nullopt;
 }
 
-// floor(sqrt(value)) for value >= 0, by integer Newton iteration.
-BigInt integer_sqrt(const BigInt& value) {
-    if (value.sign() <= 0) {
-        return BigInt(0);
-    }
-    // 10^ceil(digits/2) >= sqrt(value): a valid starting point from above.
-    const auto digits = static_cast<unsigned>(value.to_string().size());
-    BigInt estimate = BigInt::pow10((digits + 1) / 2);
-    const BigInt two(2);
-    while (true) {
-        const BigInt next = (estimate + value / estimate) / two;
-        if (next >= estimate) {
-            return estimate;
-        }
-        estimate = next;
-    }
-}
-
 std::optional<Rational> exact_sqrt(const Rational& value) {
     if (value.sign() < 0) {
         return std::nullopt;
     }
-    const BigInt numerator_root = integer_sqrt(value.numerator());
-    const BigInt denominator_root = integer_sqrt(value.denominator());
+    const BigInt numerator_root = BigInt::isqrt(value.numerator());
+    const BigInt denominator_root = BigInt::isqrt(value.denominator());
     if (numerator_root * numerator_root != value.numerator() ||
         denominator_root * denominator_root != value.denominator()) {
         return std::nullopt;

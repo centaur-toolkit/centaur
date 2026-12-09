@@ -1,5 +1,6 @@
 #include "centaur/analog_rules.h"
 #include "centaur/constraint.h"
+#include "centaur/format.h"
 #include "centaur/mna.h"
 #include "centaur/netlist.h"
 #include "centaur/parser.h"
@@ -19,6 +20,13 @@
 
 namespace {
 
+// How results are shown; set once from --digits before any output.
+analog::FormatOptions output_format;
+
+std::string show(const analog::Expr& expr) {
+    return analog::format_result(expr, output_format);
+}
+
 void usage(const char* program) {
     std::cerr
         << "Usage:\n"
@@ -36,6 +44,8 @@ void usage(const char* program) {
         << "  " << program
         << " [--iters N] --solve-rth-for <netlist.cir> <node+> <node-> <var> "
         << "'(eq|lt|le|gt|ge Rth target-rth)'\n\n"
+        << "Results are exact by default (2/3, (sqrt 2)); add --digits N to show\n"
+        << "numeric values as decimals rounded to N significant digits.\n\n"
         << "Examples:\n"
         << "  " << program << " '(mul Vin (div R2 (add R1 R2)))'\n"
         << "  " << program << " --solve-for R '(eq (par 10000 20000 R) 12000)'\n"
@@ -103,11 +113,11 @@ void print_constraint_solution(const std::string& variable,
                                const analog::ConstraintSolution& solution,
                                const analog::Expr& value) {
     if (solution.op == analog::RelationOp::Equal) {
-        std::cout << variable << ": " << analog::to_result_string(value) << '\n';
+        std::cout << variable << ": " << show(value) << '\n';
         return;
     }
     std::cout << variable << ' ' << analog::constraint_op_text(solution.op) << ' '
-              << analog::to_result_string(value) << '\n';
+              << show(value) << '\n';
 }
 
 void print_constraint_solutions(
@@ -124,7 +134,7 @@ void print_constraint_solutions(
             if (i != 0) {
                 std::cout << " or ";
             }
-            std::cout << analog::to_result_string(solutions[i].second);
+            std::cout << show(solutions[i].second);
         }
         std::cout << '\n';
         return;
@@ -647,7 +657,7 @@ void print_operating_point(const analog::Circuit& circuit,
             const auto best = optimize(voltage, rules, iterations, explain,
                                        "V(" + node + ")");
             std::cout << "V " << node << " 0: "
-                      << analog::to_result_string(best) << '\n';
+                      << show(best) << '\n';
         }
     }
 
@@ -661,7 +671,7 @@ void print_operating_point(const analog::Circuit& circuit,
                                        "I(" + component.name + ")");
             std::cout << "I " << component.name << ' ' << component.positive
                       << "->" << component.negative << ": "
-                      << analog::to_result_string(best) << '\n';
+                      << show(best) << '\n';
         }
     }
 
@@ -672,7 +682,7 @@ void print_operating_point(const analog::Circuit& circuit,
             const auto best = optimize(voltage, rules, iterations, explain,
                                        "V(" + query.first + "," + query.second + ")");
             std::cout << "V " << query.first << ' ' << query.second << ": "
-                      << analog::to_result_string(best) << '\n';
+                      << show(best) << '\n';
             continue;
         }
 
@@ -682,20 +692,20 @@ void print_operating_point(const analog::Circuit& circuit,
             const auto best = optimize(power, rules, iterations, explain,
                                        "P(" + component.name + ")");
             std::cout << "P " << component.name << ": "
-                      << analog::to_result_string(best) << '\n';
+                      << show(best) << '\n';
         } else if (query.kind == SolveQueries::Query::Kind::SeenResistance) {
             const auto resistance =
                 source_seen_resistance(component, operating_point, circuit);
             const auto best = optimize(resistance, rules, iterations, explain,
                                        "Rseen(" + component.name + ")");
             std::cout << "Rseen " << component.name << ": "
-                      << analog::to_result_string(best) << '\n';
+                      << show(best) << '\n';
         } else {
             const auto current = component_current(component, operating_point, circuit);
             const auto best = optimize(current, rules, iterations, explain,
                                        "I(" + component.name + ")");
             std::cout << "I " << component.name << ": "
-                      << analog::to_result_string(best) << '\n';
+                      << show(best) << '\n';
         }
     }
 }
@@ -721,6 +731,15 @@ int main(int argc, char** argv) {
                 iterations = std::stoi(args[++i]);
             } else if (args[i] == "--explain") {
                 explain = true;
+            } else if (args[i] == "--digits") {
+                if (i + 1 >= args.size()) {
+                    throw std::runtime_error("--digits requires a value");
+                }
+                const int digits = std::stoi(args[++i]);
+                if (digits < 1 || digits > 100) {
+                    throw std::runtime_error("--digits must be between 1 and 100");
+                }
+                output_format.significant_digits = digits;
             } else {
                 filtered.push_back(args[i]);
             }
@@ -912,16 +931,16 @@ int main(int argc, char** argv) {
             const auto rth = optimize(result.rth, rules, iterations, explain, "Rth");
 
             std::cout << "Vth " << filtered[2] << " " << filtered[3] << ": "
-                      << analog::to_result_string(vth) << '\n';
+                      << show(vth) << '\n';
             std::cout << "Rth " << filtered[2] << " " << filtered[3] << ": "
-                      << analog::to_result_string(rth) << '\n';
+                      << show(rth) << '\n';
             return 0;
         }
 
         const std::string input = join(filtered, 0);
         const auto expr = analog::parse_expr(input);
         const auto best = optimize(expr, rules, iterations, explain, "expr");
-        std::cout << analog::to_result_string(best) << '\n';
+        std::cout << show(best) << '\n';
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "error: " << error.what() << '\n';

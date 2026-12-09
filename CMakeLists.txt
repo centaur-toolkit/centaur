@@ -11,6 +11,7 @@ add_library(centaur_core
     src/constraint.cpp
     src/egraph.cpp
     src/expr.cpp
+    src/format.cpp
     src/mna.cpp
     src/netlist.cpp
     src/parser.cpp
@@ -34,6 +35,34 @@ add_test(NAME centaur_tests COMMAND centaur_tests)
 add_executable(centaur_rational_tests tests/test_rational.cpp)
 target_link_libraries(centaur_rational_tests PRIVATE centaur_core)
 add_test(NAME centaur_rational_tests COMMAND centaur_rational_tests)
+
+add_executable(centaur_format_tests tests/test_format.cpp)
+target_link_libraries(centaur_format_tests PRIVATE centaur_core)
+add_test(NAME centaur_format_tests COMMAND centaur_format_tests)
+
+add_test(
+    NAME cli_digits_expression
+    COMMAND centaur --digits 6 "(add 7 8 (par 10 (add (par 3 8) (par 5 4))))"
+)
+set_tests_properties(cli_digits_expression PROPERTIES PASS_REGULAR_EXPRESSION "^18\\.0575[\r\n]*$")
+
+add_test(
+    NAME cli_digits_irrational_roots
+    COMMAND centaur --solve-for R "(eq (mul R R) 2)" --digits 4
+)
+set_tests_properties(cli_digits_irrational_roots PROPERTIES PASS_REGULAR_EXPRESSION "R: -1\\.414 or 1\\.414")
+
+add_test(
+    NAME cli_exact_irrational_roots
+    COMMAND centaur --solve-for R "(eq (mul R R) 2)"
+)
+set_tests_properties(cli_exact_irrational_roots PROPERTIES PASS_REGULAR_EXPRESSION "R: \\(neg \\(sqrt 2\\)\\) or \\(sqrt 2\\)")
+
+add_test(
+    NAME cli_digits_rejects_zero
+    COMMAND centaur --digits 0 "(add 1 2)"
+)
+set_tests_properties(cli_digits_rejects_zero PROPERTIES WILL_FAIL TRUE)
 
 add_executable(centaur_chapter4_tests tests/test_chapter4.cpp)
 target_link_libraries(centaur_chapter4_tests PRIVATE centaur_core)

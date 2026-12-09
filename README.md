@@ -114,6 +114,44 @@ Output:
 R: -15000
 ```
 
+## Exact Results
+
+All arithmetic is exact: numbers are arbitrary-precision rationals, so there
+are no rounding tolerances anywhere in the solver. Results print exactly by
+default, as decimals when the expansion terminates and as reduced fractions
+otherwise. Irrational roots stay symbolic:
+
+```sh
+./build/centaur '(add 7 8 (par 10 (add (par 3 8) (par 5 4))))'
+./build/centaur --solve-for R '(eq (mul R R) 2)'
+```
+
+Output:
+
+```text
+12875/713
+R: (neg (sqrt 2)) or (sqrt 2)
+```
+
+Add `--digits N` to any command to show numeric values as decimals rounded
+to `N` significant digits. Rounding happens only when printing:
+
+```sh
+./build/centaur --digits 6 '(add 7 8 (par 10 (add (par 3 8) (par 5 4))))'
+./build/centaur --digits 4 --solve-for R '(eq (mul R R) 2)'
+```
+
+Output:
+
+```text
+18.0575
+R: -1.414 or 1.414
+```
+
+Numeric literals may be integers, decimals, scientific (`4.7e-9`) or ratios
+(`1/3`). Use ratio literals for values such as 1/6 ohm rather than a rounded
+decimal, which is taken at its exact face value.
+
 ## Netlist Format
 
 The parser accepts a compact SPICE-like format:
@@ -445,7 +483,6 @@ Near-term work:
 - add more source-control forms, including current-controlled voltage sources
 - generalize constraints to multiple variables with a solver backend and
   verified observable lowering
-- improve symbolic linear solving to avoid floating-point artifacts
 - add typed symbols and dimensions
 - extend the frontend toward impedance-domain `Z` circuits
 - integrate `c-spice` as an optional parser/simulation frontend

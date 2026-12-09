@@ -40,6 +40,8 @@ class BigInt {
 
     static BigInt gcd(BigInt lhs, BigInt rhs);
     static BigInt pow10(unsigned exponent);
+    // floor(sqrt(value)); zero for value <= 0.
+    static BigInt isqrt(const BigInt& value);
 
   private:
     friend class Rational;

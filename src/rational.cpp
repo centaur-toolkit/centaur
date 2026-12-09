@@ -425,6 +425,24 @@ BigInt BigInt::pow10(unsigned exponent) {
     return result;
 }
 
+BigInt BigInt::isqrt(const BigInt& value) {
+    if (value.sign() <= 0) {
+        return BigInt(0);
+    }
+    // Integer Newton iteration from 10^ceil(digits/2) >= sqrt(value), which
+    // decreases monotonically to the floor of the root.
+    const auto digits = static_cast<unsigned>(value.to_string().size());
+    BigInt estimate = pow10((digits + 1) / 2);
+    const BigInt two(2);
+    while (true) {
+        const BigInt next = (estimate + value / estimate) / two;
+        if (next >= estimate) {
+            return estimate;
+        }
+        estimate = next;
+    }
+}
+
 // -------------------------------------------------------------- Rational
 
 Rational::Rational(BigInt numerator, BigInt denominator)
