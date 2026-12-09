@@ -450,6 +450,152 @@ std::pair<Rational, Rational> split_square_factor(const Rational& value) {
     return {Rational(outside, value.denominator()), Rational(radicand, BigInt(1))};
 }
 
+// Real number of the form a + b * sqrt(m). For rationals b == 0 and m == 0;
+// otherwise m >= 2 is an integer that is not a perfect square.
+struct Surd {
+    Rational a;
+    Rational b;
+    BigInt m;
+};
+
+Surd rational_surd(const Rational& value) {
+    return Surd{value, Rational(0), BigInt(0)};
+}
+
+bool is_rational(const Surd& value) {
+    return value.b.is_zero();
+}
+
+// sign(p + q * sqrt(m)) for m >= 0.
+int sign_of(const Rational& p, const Rational& q, const BigInt& m) {
+    if (q.is_zero() || m.is_zero()) {
+        return p.sign();
+    }
+    const int p_sign = p.sign();
+    const int q_sign = q.sign();
+    if (p_sign == 0 || p_sign == q_sign) {
+        return q_sign;
+    }
+    // Opposite signs: the larger magnitude wins; compare squares.
+    const Rational p_squared = p * p;
+    const Rational q_squared_m = q * q * Rational(m, BigInt(1));
+    if (p_squared > q_squared_m) {
+        return p_sign;
+    }
+    if (p_squared < q_squared_m) {
+        return q_sign;
+    }
+    return 0;
+}
+
+// Exact sign(x - y).
+int compare(const Surd& x, const Surd& y) {
+    const Rational p = x.a - y.a;
+    if (is_rational(x) && is_rational(y)) {
+        return p.sign();
+    }
+    if (is_rational(y)) {
+        return sign_of(p, x.b, x.m);
+    }
+    if (is_rational(x)) {
+        return sign_of(p, -y.b, y.m);
+    }
+    if (x.m == y.m) {
+        return sign_of(p, x.b - y.b, x.m);
+    }
+
+    // p + u + v with u = q*sqrt(m), v = r*sqrt(n) and m != n.
+    const Rational q = x.b;
+    const Rational r = -y.b;
+    const Rational m(x.m, BigInt(1));
+    const Rational n(y.m, BigInt(1));
+    int uv_sign = 0;
+    if (q.sign() == r.sign()) {
+        uv_sign = q.sign();
+    } else {
+        const Rational u_squared = q * q * m;
+        const Rational v_squared = r * r * n;
+        uv_sign = u_squared > v_squared ? q.sign() : (u_squared < v_squared ? r.sign() : 0);
+    }
+    const int p_sign = p.sign();
+    if (uv_sign == 0) {
+        return p_sign;
+    }
+    if (p_sign == 0 || p_sign == uv_sign) {
+        return uv_sign;
+    }
+    // Opposite signs: sign(p^2 - (u + v)^2), where
+    // (u + v)^2 = q^2 m + r^2 n + 2 q r sqrt(m n).
+    const int difference =
+        sign_of(p * p - q * q * m - r * r * n, Rational(-2) * q * r, x.m * y.m);
+    if (difference > 0) {
+        return p_sign;
+    }
+    if (difference < 0) {
+        return uv_sign;
+    }
+    return 0;
+}
+
+Expr surd_expr(const Surd& value) {
+    if (is_rational(value)) {
+        return rational_atom(value.a);
+    }
+    const Expr root = call("sqrt", {rational_atom(Rational(value.m, BigInt(1)))});
+    const Expr offset = make_mul(rational_atom(value.b.abs()), root);
+    return value.b.sign() > 0 ? make_add(rational_atom(value.a), offset)
+                              : make_sub(rational_atom(value.a), offset);
+}
+
+struct Root {
+    Surd value;
+    int multiplicity = 1;
+};
+
+// Real roots of a polynomial of degree <= 2 in ascending order, or nullopt
+// for higher degrees. The zero polynomial has no isolated roots.
+std::optional<std::vector<Root>> real_roots(const Polynomial& polynomial) {
+    const int polynomial_degree = degree(polynomial);
+    if (polynomial_degree <= 0) {
+        return std::vector<Root>{};
+    }
+    if (polynomial_degree == 1) {
+        return std::vector<Root>{
+            Root{rational_surd(-coefficient(polynomial, 0) / coefficient(polynomial, 1))}};
+    }
+    if (polynomial_degree > 2) {
+        return std::nullopt;
+    }
+
+    const Rational a = coefficient(polynomial, 2);
+    const Rational b = coefficient(polynomial, 1);
+    const Rational c = coefficient(polynomial, 0);
+    const Rational discriminant = b * b - Rational(4) * a * c;
+    const Rational twice_a = Rational(2) * a;
+    if (discriminant.sign() < 0) {
+        return std::vector<Root>{};
+    }
+    if (discriminant.is_zero()) {
+        return std::vector<Root>{Root{rational_surd(-b / twice_a), 2}};
+    }
+    std::vector<Root> roots;
+    if (const auto root_discriminant = exact_sqrt(discriminant)) {
+        roots.push_back(Root{rational_surd((-b - *root_discriminant) / twice_a)});
+        roots.push_back(Root{rational_surd((-b + *root_discriminant) / twice_a)});
+    } else {
+        // Roots are center -+ spread * sqrt(radicand).
+        const auto [factor, radicand] = split_square_factor(discriminant);
+        const Rational center = -b / twice_a;
+        const Rational spread = (factor / twice_a).abs();
+        roots.push_back(Root{Surd{center, -spread, radicand.numerator()}});
+        roots.push_back(Root{Surd{center, spread, radicand.numerator()}});
+    }
+    std::sort(roots.begin(), roots.end(), [](const Root& lhs, const Root& rhs) {
+        return compare(lhs.value, rhs.value) < 0;
+    });
+    return roots;
+}
+
 std::vector<ConstraintSolution> solve_polynomial_equality_roots(
     const Constraint& constraint,
     const std::string& variable) {
@@ -466,56 +612,26 @@ std::vector<ConstraintSolution> solve_polynomial_equality_roots(
     // Roots of lhs - rhs, as a reduced rational function, are the roots of its
     // numerator; common factors such as a shared denominator cancel first.
     const Polynomial equation = sub_rational(*lhs, *rhs).numerator;
-
-    std::vector<Rational> roots;
-    const int polynomial_degree = degree(equation);
-    if (polynomial_degree == 1) {
-        roots.push_back(-coefficient(equation, 0) / coefficient(equation, 1));
-    } else if (polynomial_degree == 2) {
-        const Rational a = coefficient(equation, 2);
-        const Rational b = coefficient(equation, 1);
-        const Rational c = coefficient(equation, 0);
-        const Rational discriminant = b * b - Rational(4) * a * c;
-        if (discriminant.sign() < 0) {
-            return {};
-        }
-        const auto root_discriminant = exact_sqrt(discriminant);
-        if (!root_discriminant.has_value()) {
-            // Irrational pair (-b -+ sqrt(D)) / 2a. The quadratic is then
-            // irreducible over the rationals, so a denominator vanishes at
-            // these roots exactly when the quadratic divides it.
-            if (div_mod_poly(lhs->denominator, equation).second.coefficients.empty() ||
-                div_mod_poly(rhs->denominator, equation).second.coefficients.empty()) {
-                return {};
-            }
-            // Roots are c0 -+ c1 * sqrt(m), m an integer with small square factors removed.
-            const Rational twice_a = Rational(2) * a;
-            const auto [factor, radicand] = split_square_factor(discriminant);
-            const Rational center = -b / twice_a;
-            const Rational spread = (factor / twice_a).abs();
-            const Expr root_term = call("sqrt", {rational_atom(radicand)});
-            const Expr offset = make_mul(rational_atom(spread), root_term);
-            return {ConstraintSolution{RelationOp::Equal,
-                                       make_sub(rational_atom(center), offset)},
-                    ConstraintSolution{RelationOp::Equal,
-                                       make_add(rational_atom(center), offset)}};
-        }
-        const Rational twice_a = Rational(2) * a;
-        roots.push_back((-b - *root_discriminant) / twice_a);
-        roots.push_back((-b + *root_discriminant) / twice_a);
-    } else {
+    const auto roots = real_roots(equation);
+    if (!roots.has_value()) {
         return {};
     }
 
-    std::sort(roots.begin(), roots.end());
-    roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
     std::vector<ConstraintSolution> solutions;
-    for (const auto& root : roots) {
-        // Evaluating the original expressions rejects roots at which any
-        // division in them is by zero.
-        if (constraint_satisfied_at(constraint, variable, root)) {
-            solutions.push_back(ConstraintSolution{RelationOp::Equal, rational_atom(root)});
+    for (const auto& root : *roots) {
+        if (is_rational(root.value)) {
+            // Evaluating the original expressions rejects roots at which any
+            // division in them is by zero.
+            if (!constraint_satisfied_at(constraint, variable, root.value.a)) {
+                continue;
+            }
+        } else if (div_mod_poly(lhs->denominator, equation).second.coefficients.empty() ||
+                   div_mod_poly(rhs->denominator, equation).second.coefficients.empty()) {
+            // The quadratic is irreducible over the rationals, so a denominator
+            // vanishes at its roots exactly when the quadratic divides it.
+            continue;
         }
+        solutions.push_back(ConstraintSolution{RelationOp::Equal, surd_expr(root.value)});
     }
     return solutions;
 }
@@ -825,99 +941,204 @@ std::optional<Rational> solution_numeric_value(const ConstraintSolution& solutio
     return evaluate_exact(solution.value, variable, Rational(0));
 }
 
-bool is_lower_bound(RelationOp op) {
-    return op == RelationOp::Greater || op == RelationOp::GreaterEqual;
+struct Endpoint {
+    Surd value;
+    bool closed = false;
+};
+
+// A connected subset of the real line; a missing bound is infinite.
+struct Span {
+    std::optional<Endpoint> lower;
+    std::optional<Endpoint> upper;
+};
+
+// Disjoint spans in ascending order.
+using SpanSet = std::vector<Span>;
+
+bool includes_when(RelationOp op, int sign) {
+    switch (op) {
+    case RelationOp::Less:
+    case RelationOp::LessEqual:
+        return sign < 0;
+    case RelationOp::Greater:
+    case RelationOp::GreaterEqual:
+        return sign > 0;
+    case RelationOp::Equal:
+        break;
+    }
+    return sign == 0;
 }
 
-bool is_upper_bound(RelationOp op) {
-    return op == RelationOp::Less || op == RelationOp::LessEqual;
-}
-
-bool is_strict_bound(RelationOp op) {
+bool is_strict(RelationOp op) {
     return op == RelationOp::Less || op == RelationOp::Greater;
 }
 
-struct NumericBound {
-    bool has_value = false;
-    Rational value;
-    bool strict = false;
-};
-
-void merge_lower_bound(NumericBound& bound, const Rational& value, bool strict) {
-    if (!bound.has_value || value > bound.value) {
-        bound.has_value = true;
-        bound.value = value;
-        bound.strict = strict;
-    } else if (value == bound.value) {
-        bound.strict = bound.strict || strict;
+// Exact solution set of a one-variable inequality whose sides are rational
+// functions of the variable, by a sign chart of lhs - rhs = N / D: the sign
+// changes only at odd-multiplicity zeros of N and poles (zeros of D).
+std::optional<SpanSet> inequality_spans(const Constraint& constraint,
+                                        const std::string& variable) {
+    const auto lhs = rational_from_expr(constraint.lhs, variable);
+    const auto rhs = rational_from_expr(constraint.rhs, variable);
+    if (!lhs.has_value() || !rhs.has_value()) {
+        return std::nullopt;
     }
+    const RationalPolynomial difference = sub_rational(*lhs, *rhs);
+    if (difference.numerator.coefficients.empty()) {
+        // lhs == rhs everywhere: non-strict relations hold for every value.
+        if (is_strict(constraint.op)) {
+            return SpanSet{};
+        }
+        return SpanSet{Span{}};
+    }
+
+    const auto zeros = real_roots(difference.numerator);
+    const auto poles = real_roots(difference.denominator);
+    if (!zeros.has_value() || !poles.has_value()) {
+        return std::nullopt;
+    }
+
+    struct Point {
+        Surd value;
+        int multiplicity;
+        bool pole;
+    };
+    std::vector<Point> points;
+    for (const auto& root : *zeros) {
+        points.push_back(Point{root.value, root.multiplicity, false});
+    }
+    for (const auto& root : *poles) {
+        points.push_back(Point{root.value, root.multiplicity, true});
+    }
+    // N and D are coprime after reduction, so no point is both.
+    std::sort(points.begin(), points.end(), [](const Point& lhs_point, const Point& rhs_point) {
+        return compare(lhs_point.value, rhs_point.value) < 0;
+    });
+
+    // Sign on each open interval, from the right: at +infinity it is the sign
+    // of the leading coefficients, and it flips across odd multiplicities.
+    const auto leading = [](const Polynomial& polynomial) {
+        return coefficient(polynomial, static_cast<std::size_t>(degree(polynomial)));
+    };
+    std::vector<int> interval_signs(points.size() + 1);
+    interval_signs.back() =
+        leading(difference.numerator).sign() * leading(difference.denominator).sign();
+    for (std::size_t i = points.size(); i-- > 0;) {
+        interval_signs[i] = points[i].multiplicity % 2 == 1 ? -interval_signs[i + 1]
+                                                            : interval_signs[i + 1];
+    }
+
+    // Sweep interval 0, point 0, interval 1, ..., merging included pieces.
+    SpanSet spans;
+    std::optional<Span> open;
+    for (std::size_t i = 0; i <= points.size(); ++i) {
+        const bool interval_included = includes_when(constraint.op, interval_signs[i]);
+        if (interval_included && !open.has_value()) {
+            open = Span{};
+            if (i > 0) {
+                open->lower = Endpoint{points[i - 1].value, false};
+            }
+        } else if (!interval_included && open.has_value()) {
+            // The span ended at the point before this interval, included.
+            open->upper = Endpoint{points[i - 1].value, true};
+            spans.push_back(*open);
+            open.reset();
+        }
+        if (i == points.size()) {
+            break;
+        }
+
+        const bool point_included = !points[i].pole && !is_strict(constraint.op);
+        if (point_included && !open.has_value()) {
+            open = Span{Endpoint{points[i].value, true}, std::nullopt};
+        } else if (!point_included && open.has_value()) {
+            open->upper = Endpoint{points[i].value, false};
+            spans.push_back(*open);
+            open.reset();
+        }
+    }
+    if (open.has_value()) {
+        spans.push_back(*open);
+    }
+    return spans;
 }
 
-void merge_upper_bound(NumericBound& bound, const Rational& value, bool strict) {
-    if (!bound.has_value || value < bound.value) {
-        bound.has_value = true;
-        bound.value = value;
-        bound.strict = strict;
-    } else if (value == bound.value) {
-        bound.strict = bound.strict || strict;
+// The tighter of two lower (or upper) bounds; nullopt means unbounded.
+std::optional<Endpoint> tighter(const std::optional<Endpoint>& lhs,
+                                const std::optional<Endpoint>& rhs,
+                                bool lower) {
+    if (!lhs.has_value()) {
+        return rhs;
     }
+    if (!rhs.has_value()) {
+        return lhs;
+    }
+    const int order = compare(lhs->value, rhs->value);
+    if (order == 0) {
+        return Endpoint{lhs->value, lhs->closed && rhs->closed};
+    }
+    return (order > 0) == lower ? lhs : rhs;
 }
 
-bool bounds_conflict(const NumericBound& lower, const NumericBound& upper) {
-    if (!lower.has_value || !upper.has_value) {
+bool is_empty(const Span& span) {
+    if (!span.lower.has_value() || !span.upper.has_value()) {
         return false;
     }
-    if (lower.value > upper.value) {
-        return true;
-    }
-    return lower.value == upper.value && (lower.strict || upper.strict);
+    const int order = compare(span.lower->value, span.upper->value);
+    return order > 0 || (order == 0 && !(span.lower->closed && span.upper->closed));
 }
 
-RelationOp bound_op(bool lower_values_hold, bool strict) {
-    if (lower_values_hold) {
-        return strict ? RelationOp::Less : RelationOp::LessEqual;
+SpanSet intersect(const SpanSet& lhs, const SpanSet& rhs) {
+    SpanSet result;
+    for (const auto& left : lhs) {
+        for (const auto& right : rhs) {
+            Span span{tighter(left.lower, right.lower, true),
+                      tighter(left.upper, right.upper, false)};
+            if (!is_empty(span)) {
+                result.push_back(std::move(span));
+            }
+        }
     }
-    return strict ? RelationOp::Greater : RelationOp::GreaterEqual;
+    // Pieces of two sorted disjoint sets are disjoint; restore the order.
+    std::sort(result.begin(), result.end(), [](const Span& a, const Span& b) {
+        if (!a.lower.has_value()) {
+            return b.lower.has_value();
+        }
+        return b.lower.has_value() && compare(a.lower->value, b.lower->value) < 0;
+    });
+    return result;
 }
 
-std::optional<RelationOp> infer_bound_op(const Constraint& constraint,
-                                         const std::string& variable,
-                                         const Expr& boundary) {
-    if (contains_variable(boundary, variable)) {
-        return std::nullopt;
+SolutionSet solution_set_from_spans(const SpanSet& spans) {
+    if (spans.empty()) {
+        return SolutionSet{SolutionKind::NoSolution, {}};
+    }
+    if (spans.size() == 1 && !spans[0].lower.has_value() && !spans[0].upper.has_value()) {
+        return SolutionSet{SolutionKind::AllValues, {}};
     }
 
-    const auto maybe_boundary = evaluate_exact(boundary, variable, Rational(0));
-    if (!maybe_boundary.has_value()) {
-        return std::nullopt;
-    }
-    const Rational value = *maybe_boundary;
-    const Rational minimum_delta(BigInt(1), BigInt(1000));
-
-    for (const long long scale_denominator : {1000LL, 100LL, 10LL, 1LL}) {
-        const Rational scaled = value.abs() / Rational(scale_denominator);
-        const Rational delta = std::max(minimum_delta, scaled);
-        const Rational lower_value = value - delta;
-        const Rational upper_value = value + delta;
-        const auto lower_lhs = evaluate_exact(constraint.lhs, variable, lower_value);
-        const auto lower_rhs = evaluate_exact(constraint.rhs, variable, lower_value);
-        const auto upper_lhs = evaluate_exact(constraint.lhs, variable, upper_value);
-        const auto upper_rhs = evaluate_exact(constraint.rhs, variable, upper_value);
-        if (!lower_lhs.has_value() || !lower_rhs.has_value() ||
-            !upper_lhs.has_value() || !upper_rhs.has_value()) {
+    SolutionSet result{SolutionKind::Solved, {}};
+    for (const auto& span : spans) {
+        if (span.lower.has_value() && span.upper.has_value() &&
+            compare(span.lower->value, span.upper->value) == 0) {
+            result.terms.push_back(
+                ConstraintSolution{RelationOp::Equal, surd_expr(span.lower->value)});
             continue;
         }
-
-        const bool lower_holds =
-            constraint_holds(constraint.op, *lower_lhs, *lower_rhs);
-        const bool upper_holds =
-            constraint_holds(constraint.op, *upper_lhs, *upper_rhs);
-        if (lower_holds != upper_holds) {
-            return bound_op(lower_holds, is_strict_bound(constraint.op));
+        bool joins = false;
+        if (span.lower.has_value()) {
+            result.terms.push_back(ConstraintSolution{
+                span.lower->closed ? RelationOp::GreaterEqual : RelationOp::Greater,
+                surd_expr(span.lower->value)});
+            joins = true;
+        }
+        if (span.upper.has_value()) {
+            result.terms.push_back(ConstraintSolution{
+                span.upper->closed ? RelationOp::LessEqual : RelationOp::Less,
+                surd_expr(span.upper->value), joins});
         }
     }
-
-    return std::nullopt;
+    return result;
 }
 
 std::optional<std::size_t> single_variable_arg(const std::vector<Expr>& args,
@@ -1051,37 +1272,46 @@ std::optional<Expr> isolate(Expr lhs, Expr rhs, const std::string& variable) {
 
 } // namespace
 
-std::vector<ConstraintSolution> solve_constraint_for(const Constraint& constraint,
-                                                     const std::string& variable) {
-    auto boundary = isolate(constraint.lhs, constraint.rhs, variable);
-    if (!boundary.has_value()) {
-        return solve_polynomial_equality_roots(constraint, variable);
-    }
-    boundary = simplify_expr(*boundary);
+namespace {
 
-    if (constraint.op == RelationOp::Equal) {
-        return {ConstraintSolution{RelationOp::Equal, *boundary}};
+SolutionSet solved_or_unsupported(std::vector<ConstraintSolution> terms) {
+    if (terms.empty()) {
+        return SolutionSet{SolutionKind::Unsupported, {}};
     }
-
-    const auto bound_op = infer_bound_op(constraint, variable, *boundary);
-    if (!bound_op.has_value()) {
-        return {};
-    }
-    return {ConstraintSolution{*bound_op, *boundary}};
+    return SolutionSet{SolutionKind::Solved, std::move(terms)};
 }
 
-std::vector<ConstraintSolution> solve_constraints_for(
-    const std::vector<Constraint>& constraints,
-    const std::string& variable) {
+SolutionSet solve_single_constraint(const Constraint& constraint,
+                                    const std::string& variable) {
+    if (constraint.op != RelationOp::Equal) {
+        const auto spans = inequality_spans(constraint, variable);
+        if (!spans.has_value()) {
+            return SolutionSet{SolutionKind::Unsupported, {}};
+        }
+        return solution_set_from_spans(*spans);
+    }
+
+    auto boundary = isolate(constraint.lhs, constraint.rhs, variable);
+    if (!boundary.has_value()) {
+        return solved_or_unsupported(solve_polynomial_equality_roots(constraint, variable));
+    }
+    return SolutionSet{SolutionKind::Solved,
+                       {ConstraintSolution{RelationOp::Equal, simplify_expr(*boundary)}}};
+}
+
+} // namespace
+
+SolutionSet solve_constraint_set(const std::vector<Constraint>& constraints,
+                                 const std::string& variable) {
     if (constraints.empty()) {
-        return {};
+        return SolutionSet{SolutionKind::Unsupported, {}};
     }
     if (constraints.size() == 1) {
-        return solve_constraint_for(constraints.front(), variable);
+        return solve_single_constraint(constraints.front(), variable);
     }
     if (const auto linear_solution =
             solve_linear_equalities_for(constraints, variable)) {
-        return {*linear_solution};
+        return SolutionSet{SolutionKind::Solved, {*linear_solution}};
     }
 
     std::vector<Constraint> active_constraints;
@@ -1095,109 +1325,72 @@ std::vector<ConstraintSolution> solve_constraints_for(
             continue;
         }
         if (!constraint_satisfied_at(constraint, variable, Rational(0))) {
-            return {};
+            return SolutionSet{SolutionKind::NoSolution, {}};
         }
     }
     if (active_constraints.empty()) {
-        return {};
+        return SolutionSet{SolutionKind::Unsupported, {}};
     }
     if (active_constraints.size() == 1) {
-        return solve_constraint_for(active_constraints.front(), variable);
+        return solve_single_constraint(active_constraints.front(), variable);
     }
 
-    std::vector<ConstraintSolution> equality_candidates;
-    std::vector<std::vector<ConstraintSolution>> solved_constraints;
-    solved_constraints.reserve(active_constraints.size());
-    for (const auto& constraint : active_constraints) {
-        auto solutions = solve_constraint_for(constraint, variable);
-        if (solutions.empty()) {
-            return {};
+    const auto first_equality =
+        std::find_if(active_constraints.begin(), active_constraints.end(),
+                     [](const Constraint& constraint) {
+                         return constraint.op == RelationOp::Equal;
+                     });
+    if (first_equality != active_constraints.end()) {
+        // Candidates from one equality, kept if they satisfy every constraint.
+        const auto candidates = solve_single_constraint(*first_equality, variable);
+        if (candidates.kind != SolutionKind::Solved) {
+            return SolutionSet{SolutionKind::Unsupported, {}};
         }
-        if (equality_candidates.empty()) {
-            for (const auto& solution : solutions) {
-                if (solution.op == RelationOp::Equal) {
-                    equality_candidates.push_back(solution);
-                }
-            }
-        }
-        solved_constraints.push_back(std::move(solutions));
-    }
-
-    if (!equality_candidates.empty()) {
         std::vector<ConstraintSolution> solutions;
-        for (const auto& candidate : equality_candidates) {
+        for (const auto& candidate : candidates.terms) {
             const auto value = solution_numeric_value(candidate, variable);
             if (!value.has_value()) {
                 continue;
             }
-            bool satisfies_all_constraints = true;
-            for (const auto& constraint : active_constraints) {
-                if (!constraint_satisfied_at(constraint, variable, *value)) {
-                    satisfies_all_constraints = false;
-                    break;
-                }
-            }
-            if (!satisfies_all_constraints) {
-                continue;
-            }
-            bool duplicate = false;
-            for (const auto& solution : solutions) {
-                const auto existing = solution_numeric_value(solution, variable);
-                if (existing.has_value() && *existing == *value) {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if (!duplicate) {
-                solutions.push_back(
-                    ConstraintSolution{RelationOp::Equal, rational_atom(*value)});
+            const bool satisfies_all_constraints = std::all_of(
+                active_constraints.begin(), active_constraints.end(),
+                [&](const Constraint& constraint) {
+                    return constraint_satisfied_at(constraint, variable, *value);
+                });
+            if (satisfies_all_constraints) {
+                solutions.push_back(ConstraintSolution{RelationOp::Equal, rational_atom(*value)});
             }
         }
-        return solutions;
-    }
-
-    NumericBound lower;
-    NumericBound upper;
-    std::vector<ConstraintSolution> symbolic_bounds;
-    for (const auto& solutions : solved_constraints) {
-        for (const auto& solution : solutions) {
-            const auto value = solution_numeric_value(solution, variable);
-            if (!value.has_value()) {
-                symbolic_bounds.push_back(solution);
-                continue;
-            }
-            if (is_lower_bound(solution.op)) {
-                merge_lower_bound(lower, *value, is_strict_bound(solution.op));
-            } else if (is_upper_bound(solution.op)) {
-                merge_upper_bound(upper, *value, is_strict_bound(solution.op));
-            }
+        if (solutions.empty()) {
+            return SolutionSet{SolutionKind::NoSolution, {}};
         }
+        return SolutionSet{SolutionKind::Solved, std::move(solutions)};
     }
 
-    if (bounds_conflict(lower, upper)) {
+    SpanSet combined{Span{}};
+    for (const auto& constraint : active_constraints) {
+        const auto spans = inequality_spans(constraint, variable);
+        if (!spans.has_value()) {
+            return SolutionSet{SolutionKind::Unsupported, {}};
+        }
+        combined = intersect(combined, *spans);
+    }
+    return solution_set_from_spans(combined);
+}
+
+std::vector<ConstraintSolution> solve_constraint_for(const Constraint& constraint,
+                                                     const std::string& variable) {
+    return solve_constraints_for({constraint}, variable);
+}
+
+std::vector<ConstraintSolution> solve_constraints_for(
+    const std::vector<Constraint>& constraints,
+    const std::string& variable) {
+    auto result = solve_constraint_set(constraints, variable);
+    if (result.kind != SolutionKind::Solved) {
         return {};
     }
-
-    std::vector<ConstraintSolution> solutions = std::move(symbolic_bounds);
-    if (lower.has_value && upper.has_value) {
-        if (lower.value == upper.value) {
-            solutions.push_back(
-                ConstraintSolution{RelationOp::Equal, rational_atom(lower.value)});
-            return solutions;
-        }
-    }
-    if (lower.has_value) {
-        solutions.push_back(
-            ConstraintSolution{lower.strict ? RelationOp::Greater
-                                            : RelationOp::GreaterEqual,
-                               rational_atom(lower.value)});
-    }
-    if (upper.has_value) {
-        solutions.push_back(
-            ConstraintSolution{upper.strict ? RelationOp::Less : RelationOp::LessEqual,
-                               rational_atom(upper.value)});
-    }
-    return solutions;
+    return std::move(result.terms);
 }
 
 } // namespace analog

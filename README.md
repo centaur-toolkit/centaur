@@ -223,17 +223,25 @@ Solve a one-variable symbolic constraint:
 ```
 
 Inequality constraints are supported with `lt`/`<`, `le`/`<=`, `gt`/`>`, and
-`ge`/`>=`:
+`ge`/`>=`. They are solved exactly over all real numbers, so the answer can be
+a union of intervals; poles such as `R = -0.3` below are never included:
 
 ```sh
 ./build/centaur --solve-for R '(le (div (sub 15 12) (add R 0.3)) 2)'
+./build/centaur --solve-for R '(gt (div 1 R) 2)'
 ```
 
 Output:
 
 ```text
-R >= 1.2
+R < -0.3 or R >= 1.2
+0 < R < 0.5
 ```
+
+Physical assumptions are ordinary constraints. Adding `(gt R 0)` (or a
+`.constraint (gt R 0)` line in a netlist) keeps only the positive branch.
+Constraints that no value satisfies print `R: no solution`, and constraints
+every value satisfies print `R: any value`.
 
 Equalities may produce more than one discrete solution:
 
@@ -260,10 +268,12 @@ Output:
 R >= 1.2
 ```
 
-The netlist carries the observable inside the constraint:
+The netlist carries the observable inside the constraint, together with the
+physical assumption that the limiter resistance is positive:
 
 ```text
 .constraint (le (current Rlimit) 2)
+.constraint (gt R 0)
 ```
 
 The observable forms are `(current component)`, `(voltage node+ node-)`,

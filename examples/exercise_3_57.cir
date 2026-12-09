@@ -5,3 +5,6 @@ Rlimit charger battery_top R
 Rint battery_top battery_ideal 0.3
 V12 battery_ideal 0 12
 .constraint (le (current Rlimit) 2)
+* A physical limiter resistance is positive; without this the solver also
+* reports the negative branch R < -0.3 ohm.
+.constraint (gt R 0)

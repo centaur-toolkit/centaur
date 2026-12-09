@@ -142,6 +142,60 @@ void test_exact_solver() {
            Strings{"1000000000000/1000000000001"});
 }
 
+std::string solution_kind(const std::string& constraint_text, const std::string& variable) {
+    const auto result = analog::solve_constraint_set(
+        {analog::parse_constraint(analog::parse_expr(constraint_text))}, variable);
+    switch (result.kind) {
+    case analog::SolutionKind::Solved:
+        return "solved";
+    case analog::SolutionKind::NoSolution:
+        return "none";
+    case analog::SolutionKind::AllValues:
+        return "all";
+    case analog::SolutionKind::Unsupported:
+        break;
+    }
+    return "unsupported";
+}
+
+// Inequalities are solved over all reals by an exact sign chart, so poles and
+// every crossing are accounted for.
+void test_inequalities() {
+    // 1/R <= 2 also holds for every negative R.
+    assert(solution_strings({"(le (div 1 R) 2)"}, "R") == (Strings{"< 0", ">= 0.5"}));
+    // 1/R > 2 needs 0 < R < 0.5, not just R < 0.5.
+    const auto bounded = analog::solve_constraints_for(
+        {analog::parse_constraint(analog::parse_expr("(gt (div 1 R) 2)"))}, "R");
+    assert(bounded.size() == 2);
+    assert(bounded[0].op == analog::RelationOp::Greater && !bounded[0].joins_previous);
+    assert(bounded[1].op == analog::RelationOp::Less && bounded[1].joins_previous);
+    assert(solution_strings({"(gt (div 1 R) 2)"}, "R") == (Strings{"> 0", "< 0.5"}));
+
+    assert(solution_strings({"(lt (mul R R) 4)"}, "R") == (Strings{"> -2", "< 2"}));
+    assert(solution_strings({"(gt (mul R R) 2)"}, "R") ==
+           (Strings{"< (neg (sqrt 2))", "> (sqrt 2)"}));
+    assert(solution_strings({"(ge (div (sub R 1) (mul (sub R 2) (sub R 3))) 0)"}, "R") ==
+           (Strings{">= 1", "< 2", "> 3"}));
+    // A double root touches zero without changing sign.
+    assert(solution_strings({"(le (mul (sub R 1) (sub R 1)) 0)"}, "R") == Strings{"1"});
+    assert(solution_strings({"(gt (mul (sub R 1) (sub R 1)) 0)"}, "R") ==
+           (Strings{"< 1", "> 1"}));
+    assert(solution_kind("(gt (mul R R) -1)", "R") == "all");
+    assert(solution_kind("(lt (mul R R) 0)", "R") == "none");
+    assert(solution_kind("(ge (add R 1) (add R 1))", "R") == "all");
+    assert(solution_kind("(gt (add R 1) (add R 1))", "R") == "none");
+
+    // Conjunctions intersect exactly, including irrational endpoints.
+    assert(solution_strings({"(gt (mul R R) 2)", "(lt R 3)", "(gt R 0)"}, "R") ==
+           (Strings{"> (sqrt 2)", "< 3"}));
+    assert(solution_strings({"(lt (mul R R) 2)", "(lt (mul R R R) 100)", "(gt R 1.4142)"},
+                            "R").empty());
+    assert(solution_strings({"(le (mul R R) 2)", "(ge R 1.4142)"}, "R") ==
+           (Strings{">= 1.4142", "<= (sqrt 2)"}));
+    assert(solution_strings({"(ge R 2)", "(le R 2)"}, "R") == Strings{"2"});
+    assert(solution_strings({"(gt R 2)", "(lt R 2)"}, "R").empty());
+}
+
 } // namespace
 
 int main() {
@@ -253,28 +307,41 @@ int main() {
             analog::parse_expr("(div (sub 15 12) (add R 0.3))"),
             analog::parse_expr("2")},
         "R");
-    assert(exercise_3_57_limit.size() == 1);
-    assert(exercise_3_57_limit[0].op == analog::RelationOp::GreaterEqual);
+    // Over all reals the limit also holds below the pole at R = -0.3.
+    assert(exercise_3_57_limit.size() == 2);
+    assert(exercise_3_57_limit[0].op == analog::RelationOp::Less);
+    assert(analog::to_string(exercise_3_57_limit[0].value) == "-0.3");
+    assert(exercise_3_57_limit[1].op == analog::RelationOp::GreaterEqual);
+    assert(!exercise_3_57_limit[1].joins_previous);
     assert(analog::to_string(analog::optimize_expr(
-               exercise_3_57_limit[0].value, analog::analog_rules(), 12)) ==
+               exercise_3_57_limit[1].value, analog::analog_rules(), 12)) ==
            "1.2");
     const auto exercise_3_57_constraint = analog::parse_constraint(
         analog::parse_expr("(le (div 3 (add R 0.3)) 2)"));
     const auto exercise_3_57_built_limit =
         analog::solve_constraint_for(exercise_3_57_constraint, "R");
-    assert(exercise_3_57_built_limit.size() == 1);
-    assert(exercise_3_57_built_limit[0].op == analog::RelationOp::GreaterEqual);
+    assert(exercise_3_57_built_limit.size() == 2);
+    assert(exercise_3_57_built_limit[1].op == analog::RelationOp::GreaterEqual);
     assert(analog::to_string(analog::optimize_expr(
-               exercise_3_57_built_limit[0].value, analog::analog_rules(), 12)) ==
+               exercise_3_57_built_limit[1].value, analog::analog_rules(), 12)) ==
            "1.2");
+    // With the physical assumption R > 0 only the textbook branch remains.
+    const auto exercise_3_57_positive = analog::solve_constraints_for(
+        {exercise_3_57_constraint,
+         analog::parse_constraint(analog::parse_expr("(gt R 0)"))},
+        "R");
+    assert(exercise_3_57_positive.size() == 1);
+    assert(exercise_3_57_positive[0].op == analog::RelationOp::GreaterEqual);
+    assert(analog::to_string(exercise_3_57_positive[0].value) == "1.2");
     const auto exercise_3_57_strict_constraint = analog::parse_constraint(
         analog::parse_expr("(lt (div 3 (add R 0.3)) 2)"));
     const auto exercise_3_57_strict_limit =
         analog::solve_constraint_for(exercise_3_57_strict_constraint, "R");
-    assert(exercise_3_57_strict_limit.size() == 1);
-    assert(exercise_3_57_strict_limit[0].op == analog::RelationOp::Greater);
+    assert(exercise_3_57_strict_limit.size() == 2);
+    assert(exercise_3_57_strict_limit[0].op == analog::RelationOp::Less);
+    assert(exercise_3_57_strict_limit[1].op == analog::RelationOp::Greater);
     assert(analog::to_string(analog::optimize_expr(
-               exercise_3_57_strict_limit[0].value, analog::analog_rules(), 12)) ==
+               exercise_3_57_strict_limit[1].value, analog::analog_rules(), 12)) ==
            "1.2");
     const auto exercise_3_58_constraint = analog::parse_constraint(
         analog::parse_expr(
@@ -839,6 +906,7 @@ int main() {
 
     test_numeric_scale();
     test_exact_solver();
+    test_inequalities();
 
     return 0;
 }

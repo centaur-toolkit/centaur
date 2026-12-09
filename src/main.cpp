@@ -109,17 +109,13 @@ bool contains_atom(const analog::Expr& expr, const std::string& name) {
     return false;
 }
 
-void print_constraint_solution(const std::string& variable,
-                               const analog::ConstraintSolution& solution,
-                               const analog::Expr& value) {
-    if (solution.op == analog::RelationOp::Equal) {
-        std::cout << variable << ": " << show(value) << '\n';
-        return;
-    }
-    std::cout << variable << ' ' << analog::constraint_op_text(solution.op) << ' '
-              << show(value) << '\n';
+std::string lower_bound_text(analog::RelationOp op) {
+    // "R > a" reads "a < R" when written before the variable.
+    return op == analog::RelationOp::Greater ? "<" : "<=";
 }
 
+// Prints a solution set on one line: "R: 20 or 500", "R >= 1.2",
+// "R < -0.3 or R >= 1.2", "0 < R < 0.5".
 void print_constraint_solutions(
     const std::string& variable,
     const std::vector<std::pair<analog::ConstraintSolution, analog::Expr>>&
@@ -128,21 +124,34 @@ void print_constraint_solutions(
         std::all_of(solutions.begin(), solutions.end(), [](const auto& solution) {
             return solution.first.op == analog::RelationOp::Equal;
         });
-    if (all_equal && solutions.size() > 1) {
+    if (all_equal) {
         std::cout << variable << ": ";
         for (std::size_t i = 0; i < solutions.size(); ++i) {
-            if (i != 0) {
-                std::cout << " or ";
-            }
-            std::cout << show(solutions[i].second);
+            std::cout << (i != 0 ? " or " : "") << show(solutions[i].second);
         }
         std::cout << '\n';
         return;
     }
 
-    for (const auto& [solution, value] : solutions) {
-        print_constraint_solution(variable, solution, value);
+    for (std::size_t i = 0; i < solutions.size(); ++i) {
+        const auto& [solution, value] = solutions[i];
+        const bool next_joins =
+            i + 1 < solutions.size() && solutions[i + 1].first.joins_previous;
+        std::cout << (i != 0 ? " or " : "");
+        if (next_joins) {
+            const auto& [upper, upper_value] = solutions[i + 1];
+            std::cout << show(value) << ' ' << lower_bound_text(solution.op) << ' '
+                      << variable << ' ' << analog::constraint_op_text(upper.op) << ' '
+                      << show(upper_value);
+            ++i;
+        } else if (solution.op == analog::RelationOp::Equal) {
+            std::cout << variable << " = " << show(value);
+        } else {
+            std::cout << variable << ' ' << analog::constraint_op_text(solution.op) << ' '
+                      << show(value);
+        }
     }
+    std::cout << '\n';
 }
 
 analog::Expr optimize(const analog::Expr& expr,
@@ -167,20 +176,30 @@ analog::Expr optimize(const analog::Expr& expr,
     return analog::simplify_expr(extracted.expr);
 }
 
-void solve_and_print_constraint(const analog::Constraint& constraint,
-                                const std::string& variable,
-                                const std::vector<analog::Rewrite>& rules,
-                                int iterations,
-                                bool explain) {
-    const std::vector<analog::Constraint> constraints{constraint};
-    const auto solutions = analog::solve_constraints_for(constraints, variable);
-    if (solutions.empty()) {
-        throw std::runtime_error("could not solve constraint for variable: " +
-                                 variable);
+void solve_and_print_constraints(const std::vector<analog::Constraint>& constraints,
+                                 const std::string& variable,
+                                 const std::vector<analog::Rewrite>& rules,
+                                 int iterations,
+                                 bool explain) {
+    const auto result = analog::solve_constraint_set(constraints, variable);
+    switch (result.kind) {
+    case analog::SolutionKind::NoSolution:
+        std::cout << variable << ": no solution\n";
+        return;
+    case analog::SolutionKind::AllValues:
+        std::cout << variable << ": any value\n";
+        return;
+    case analog::SolutionKind::Unsupported:
+        throw std::runtime_error(std::string("could not solve constraint") +
+                                 (constraints.size() == 1 ? "" : "s") +
+                                 " for variable: " + variable);
+    case analog::SolutionKind::Solved:
+        break;
     }
+
     std::vector<std::pair<analog::ConstraintSolution, analog::Expr>> optimized;
-    optimized.reserve(solutions.size());
-    for (const auto& solution : solutions) {
+    optimized.reserve(result.terms.size());
+    for (const auto& solution : result.terms) {
         if (explain) {
             std::cerr << "raw " << variable << ' '
                       << analog::constraint_op_text(solution.op) << ' '
@@ -194,30 +213,12 @@ void solve_and_print_constraint(const analog::Constraint& constraint,
     print_constraint_solutions(variable, optimized);
 }
 
-void solve_and_print_constraints(const std::vector<analog::Constraint>& constraints,
-                                 const std::string& variable,
-                                 const std::vector<analog::Rewrite>& rules,
-                                 int iterations,
-                                 bool explain) {
-    const auto solutions = analog::solve_constraints_for(constraints, variable);
-    if (solutions.empty()) {
-        throw std::runtime_error("could not solve constraints for variable: " +
-                                 variable);
-    }
-    std::vector<std::pair<analog::ConstraintSolution, analog::Expr>> optimized;
-    optimized.reserve(solutions.size());
-    for (const auto& solution : solutions) {
-        if (explain) {
-            std::cerr << "raw " << variable << ' '
-                      << analog::constraint_op_text(solution.op) << ' '
-                      << analog::to_string(solution.value) << '\n';
-        }
-        optimized.push_back(
-            {solution,
-             optimize(solution.value, rules, iterations, explain,
-                      "solve(" + variable + ")")});
-    }
-    print_constraint_solutions(variable, optimized);
+void solve_and_print_constraint(const analog::Constraint& constraint,
+                                const std::string& variable,
+                                const std::vector<analog::Rewrite>& rules,
+                                int iterations,
+                                bool explain) {
+    solve_and_print_constraints({constraint}, variable, rules, iterations, explain);
 }
 
 const analog::Component& find_component(const analog::Circuit& circuit,

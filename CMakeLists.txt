@@ -64,6 +64,30 @@ add_test(
 )
 set_tests_properties(cli_digits_rejects_zero PROPERTIES WILL_FAIL TRUE)
 
+add_test(
+    NAME cli_inequality_bounded_interval
+    COMMAND centaur --solve-for R "(gt (div 1 R) 2)"
+)
+set_tests_properties(cli_inequality_bounded_interval PROPERTIES PASS_REGULAR_EXPRESSION "^0 < R < 0\\.5[\r\n]*$")
+
+add_test(
+    NAME cli_inequality_union
+    COMMAND centaur --solve-for R "(ge (div (sub R 1) (mul (sub R 2) (sub R 3))) 0)"
+)
+set_tests_properties(cli_inequality_union PROPERTIES PASS_REGULAR_EXPRESSION "^1 <= R < 2 or R > 3[\r\n]*$")
+
+add_test(
+    NAME cli_inequality_no_solution
+    COMMAND centaur --solve-for R "(lt (mul R R) 0)"
+)
+set_tests_properties(cli_inequality_no_solution PROPERTIES PASS_REGULAR_EXPRESSION "^R: no solution[\r\n]*$")
+
+add_test(
+    NAME cli_inequality_any_value
+    COMMAND centaur --solve-for R "(gt (mul R R) -1)"
+)
+set_tests_properties(cli_inequality_any_value PROPERTIES PASS_REGULAR_EXPRESSION "^R: any value[\r\n]*$")
+
 add_executable(centaur_chapter4_tests tests/test_chapter4.cpp)
 target_link_libraries(centaur_chapter4_tests PRIVATE centaur_core)
 
@@ -1215,7 +1239,7 @@ set_tests_properties(
     exercise_3_57_minimum_series_resistor
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-        "R >= 1\\.2"
+        "^R < -0\\.3 or R >= 1\\.2[\r\n]*$"
 )
 
 add_test(
@@ -1228,7 +1252,7 @@ set_tests_properties(
     exercise_3_57_current_constraint_netlist
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-        "R >= 1\\.2"
+        "^R >= 1\\.2[\r\n]*$"
 )
 
 add_test(
@@ -1255,7 +1279,7 @@ set_tests_properties(
     exercise_3_57_strict_current_constraint
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-        "R > 1\\.2"
+        "^R > 1\\.2[\r\n]*$"
 )
 
 add_test(
