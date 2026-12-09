@@ -160,7 +160,7 @@ analog::Expr optimize(const analog::Expr& expr,
                       bool explain,
                       const std::string& label) {
     analog::EGraph graph;
-    const int root = graph.add(analog::simplify_expr(expr));
+    const int root = analog::add_with_canonical_form(graph, expr);
     const auto result = analog::saturate(graph, rules, iterations);
     const auto extracted = analog::extract_best(graph, root);
 

@@ -23,6 +23,7 @@ endif()
 
 add_library(centaur_core
     src/analog_rules.cpp
+    src/canonical.cpp
     src/constraint.cpp
     src/egraph.cpp
     src/expr.cpp
@@ -55,6 +56,10 @@ add_test(NAME centaur_rational_tests COMMAND centaur_rational_tests)
 add_executable(centaur_polynomial_tests tests/test_polynomial.cpp)
 target_link_libraries(centaur_polynomial_tests PRIVATE centaur_core)
 add_test(NAME centaur_polynomial_tests COMMAND centaur_polynomial_tests)
+
+add_executable(centaur_canonical_tests tests/test_canonical.cpp)
+target_link_libraries(centaur_canonical_tests PRIVATE centaur_core)
+add_test(NAME centaur_canonical_tests COMMAND centaur_canonical_tests)
 
 add_executable(centaur_format_tests tests/test_format.cpp)
 target_link_libraries(centaur_format_tests PRIVATE centaur_core)

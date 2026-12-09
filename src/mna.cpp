@@ -1,10 +1,13 @@
 #include "centaur/mna.h"
 
+#include "centaur/canonical.h"
+
 #include <algorithm>
 #include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -116,10 +119,19 @@ const Component& find_component(const Circuit& circuit, const std::string& name)
     throw std::runtime_error("control component not found: " + name);
 }
 
-// unknown_names[i] describes unknown i, for error messages.
-std::vector<Expr> solve_linear(Matrix a,
-                               std::vector<Expr> z,
-                               const std::vector<std::string>& unknown_names) {
+std::runtime_error singular_system(const std::string& unknown) {
+    return std::runtime_error(
+        "singular MNA matrix: cannot determine " + unknown +
+        "; check that every node has a DC path to ground and that no loop "
+        "or cut set consists only of sources");
+}
+
+// Elimination directly on expression trees. It cannot cancel between terms,
+// so results grow and a pivot that is identically zero can go unnoticed; it
+// is the fallback for systems too large to expand into canonical form.
+std::vector<Expr> solve_linear_structural(Matrix a,
+                                          std::vector<Expr> z,
+                                          const std::vector<std::string>& unknown_names) {
     const int n = static_cast<int>(a.size());
     if (n == 0) {
         return {};
@@ -134,11 +146,7 @@ std::vector<Expr> solve_linear(Matrix a,
             }
         }
         if (pivot < 0) {
-            throw std::runtime_error(
-                "singular MNA matrix: cannot determine " +
-                unknown_names[static_cast<std::size_t>(col)] +
-                "; check that every node has a DC path to ground and that no loop "
-                "or cut set consists only of sources");
+            throw singular_system(unknown_names[static_cast<std::size_t>(col)]);
         }
         if (pivot != col) {
             std::swap(a[pivot], a[col]);
@@ -165,6 +173,151 @@ std::vector<Expr> solve_linear(Matrix a,
     }
 
     return z;
+}
+
+// Gaussian elimination over canonical rational functions. Every value is
+// kept in lowest terms, so entries stay as small as they can be and a pivot
+// is zero exactly when it is identically zero. Returns nullopt when the
+// expanded forms exceed the work budget or an entry divides by zero.
+std::optional<std::vector<Expr>> solve_linear_canonical(
+    const Matrix& a,
+    const std::vector<Expr>& z,
+    const std::vector<std::string>& unknown_names) {
+    const std::size_t n = a.size();
+    try {
+        const PolynomialWorkLimit limit(canonical_work_limit());
+        std::vector<Expr> inputs;
+        inputs.reserve(n * (n + 1));
+        for (std::size_t row = 0; row < n; ++row) {
+            for (std::size_t col = 0; col < n; ++col) {
+                inputs.push_back(simplify_expr(a[row][col]));
+            }
+            inputs.push_back(simplify_expr(z[row]));
+        }
+        const Canonicalizer canonicalizer(inputs);
+        std::vector<std::vector<RationalFunction>> m(n);
+        for (std::size_t row = 0; row < n; ++row) {
+            m[row].reserve(n + 1);
+            for (std::size_t col = 0; col <= n; ++col) {
+                m[row].push_back(canonicalizer.convert(inputs[row * (n + 1) + col]));
+            }
+        }
+
+        // Any choice of non-zero pivots gives the same exact answer, but the
+        // work differs enormously. Markowitz pivoting takes the entry whose
+        // row and column have the fewest other entries, which bounds the
+        // fill-in of that step, and among those the simplest value; on a
+        // ladder this keeps the system tridiagonal.
+        const auto simplicity = [](const RationalFunction& value) {
+            const bool constant =
+                value.numerator().is_constant() && value.denominator().is_constant();
+            return constant ? std::size_t{0} : value.term_count();
+        };
+        std::vector<bool> row_done(n, false);
+        std::vector<bool> col_done(n, false);
+        // (row, column) of each pivot, in elimination order.
+        std::vector<std::pair<std::size_t, std::size_t>> pivots;
+        pivots.reserve(n);
+        for (std::size_t step = 0; step < n; ++step) {
+            std::vector<std::size_t> row_count(n, 0);
+            std::vector<std::size_t> col_count(n, 0);
+            for (std::size_t row = 0; row < n; ++row) {
+                for (std::size_t col = 0; col < n; ++col) {
+                    if (!row_done[row] && !col_done[col] && !m[row][col].is_zero()) {
+                        ++row_count[row];
+                        ++col_count[col];
+                    }
+                }
+            }
+            std::optional<std::tuple<std::size_t, std::size_t, std::size_t, std::size_t>> best;
+            for (std::size_t row = 0; row < n; ++row) {
+                for (std::size_t col = 0; col < n; ++col) {
+                    if (row_done[row] || col_done[col] || m[row][col].is_zero()) {
+                        continue;
+                    }
+                    const auto candidate =
+                        std::make_tuple((row_count[row] - 1) * (col_count[col] - 1),
+                                        simplicity(m[row][col]), row, col);
+                    if (!best.has_value() || candidate < *best) {
+                        best = candidate;
+                    }
+                }
+            }
+            if (!best.has_value()) {
+                // Every remaining equation is free of the remaining unknowns.
+                const auto undetermined = static_cast<std::size_t>(
+                    std::find(col_done.begin(), col_done.end(), false) - col_done.begin());
+                throw singular_system(unknown_names[undetermined]);
+            }
+            const std::size_t row = std::get<2>(*best);
+            const std::size_t col = std::get<3>(*best);
+            row_done[row] = true;
+            col_done[col] = true;
+            pivots.emplace_back(row, col);
+
+            // Forward elimination: scale the pivot row to a unit pivot and
+            // clear the column from the rows still to be eliminated. Finished
+            // rows are left alone and resolved once by back-substitution;
+            // updating them at every step would redo large products.
+            const RationalFunction inverse = m[row][col].inverse();
+            for (std::size_t j = 0; j <= n; ++j) {
+                if (!m[row][j].is_zero()) {
+                    m[row][j] = m[row][j] * inverse;
+                }
+            }
+            for (std::size_t other = 0; other < n; ++other) {
+                if (row_done[other] || m[other][col].is_zero()) {
+                    continue;
+                }
+                const RationalFunction factor = m[other][col];
+                for (std::size_t j = 0; j <= n; ++j) {
+                    if (!m[row][j].is_zero()) {
+                        m[other][j] = m[other][j] - factor * m[row][j];
+                    }
+                }
+            }
+        }
+
+        // Back-substitution, last pivot first: a pivot row only still refers
+        // to unknowns whose columns were eliminated after its own.
+        std::vector<RationalFunction> values(n);
+        std::vector<bool> known(n, false);
+        for (std::size_t i = n; i-- > 0;) {
+            const auto [row, col] = pivots[i];
+            RationalFunction value = m[row][n];
+            for (std::size_t j = 0; j < n; ++j) {
+                if (j != col && known[j] && !m[row][j].is_zero()) {
+                    value = value - m[row][j] * values[j];
+                }
+            }
+            values[col] = std::move(value);
+            known[col] = true;
+        }
+
+        std::vector<Expr> solution;
+        solution.reserve(n);
+        for (std::size_t col = 0; col < n; ++col) {
+            solution.push_back(canonicalizer.render(values[col]));
+        }
+        return solution;
+    } catch (const PolynomialWorkLimitExceeded&) {
+        return std::nullopt;
+    } catch (const std::domain_error&) {
+        return std::nullopt;
+    }
+}
+
+// unknown_names[i] describes unknown i, for error messages.
+std::vector<Expr> solve_linear(Matrix a,
+                               std::vector<Expr> z,
+                               const std::vector<std::string>& unknown_names) {
+    if (a.empty()) {
+        return {};
+    }
+    if (auto solution = solve_linear_canonical(a, z, unknown_names)) {
+        return std::move(*solution);
+    }
+    return solve_linear_structural(std::move(a), std::move(z), unknown_names);
 }
 
 struct MnaSolution {

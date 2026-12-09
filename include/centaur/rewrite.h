@@ -38,6 +38,11 @@ SaturationResult saturate(EGraph& graph,
 
 Extraction extract_best(EGraph& graph, int root_class, int rounds = 48);
 
+// Adds `expr` to the graph and, in the same e-class, its canonical form
+// (reduced to lowest terms and rendered compactly) when there is one. Rules
+// then explore from both, and extraction returns whichever reads best.
+int add_with_canonical_form(EGraph& graph, const Expr& expr);
+
 Expr optimize_expr(const Expr& expr,
                    const std::vector<Rewrite>& rules,
                    int max_iterations = 12);

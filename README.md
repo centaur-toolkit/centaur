@@ -162,6 +162,31 @@ Numeric literals may be integers, decimals, scientific (`4.7e-9`) or ratios
 (`1/3`). Use ratio literals for values such as 1/6 ohm rather than a rounded
 decimal, which is taken at its exact face value.
 
+Symbolic values are exact too. Internally every value is a rational function
+(a quotient of polynomials with rational coefficients) kept in lowest terms,
+so a symbolic quantity is zero exactly when it is identically zero, and
+results come out fully cancelled before the rewrite rules look for idioms:
+
+```sh
+./build/centaur '(sub Vin (vdiv Vin R1 R2))'
+./build/centaur '(div (add (mul R1 R2) (mul R1 R3) (mul R2 R3)) (add R1 R2))'
+./build/centaur '(add (mul R1 R3) (mul R1 R4) (mul R2 R3) (mul R2 R4))'
+```
+
+Output:
+
+```text
+(vdiv Vin R2 R1)
+(add R3 (par R1 R2))
+(mul (add R1 R2) (add R3 R4))
+```
+
+Structural values from the topology pass, such as `(par R1 R2)`, are kept
+whole as long as they are independent of everything else, so results stay in
+terms of the reduced circuit. Expanding a large fully symbolic circuit can
+take exponential space; past a fixed work budget the solver falls back to
+elimination on expression trees, which is still exact but not reduced.
+
 ## Netlist Format
 
 The parser accepts a compact SPICE-like format:

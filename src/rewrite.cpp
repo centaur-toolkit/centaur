@@ -1,9 +1,12 @@
 #include "centaur/rewrite.h"
 
+#include "centaur/canonical.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -117,6 +120,39 @@ double op_cost(const std::string& op, std::size_t arity) {
     return 1.25 + 0.20 * static_cast<double>(arity);
 }
 
+void collect_symbols(const Expr& expr, std::set<std::string>& symbols) {
+    if (expr.is_atom()) {
+        Rational value;
+        if (!numeric_value(expr, value)) {
+            symbols.insert(expr.op);
+        }
+        return;
+    }
+    for (const auto& arg : expr.args) {
+        collect_symbols(arg, symbols);
+    }
+}
+
+// x * b / (a + b) is algebraically (vdiv x a b) for any x, but it only reads
+// as a voltage divider when x is not itself one of the quantities in a and b:
+// (vdiv R1 (add R1 R3) R2) is a product of resistances dressed up as one.
+// Such forms are priced out so that the plain fraction is extracted instead.
+constexpr double kDegenerateDividerPenalty = 10.0;
+
+bool is_degenerate_divider(const Expr& expr) {
+    if (expr.is_atom() || expr.op != "vdiv" || expr.args.size() != 3) {
+        return false;
+    }
+    std::set<std::string> input;
+    std::set<std::string> impedances;
+    collect_symbols(expr.args[0], input);
+    collect_symbols(expr.args[1], impedances);
+    collect_symbols(expr.args[2], impedances);
+    return std::any_of(input.begin(), input.end(), [&](const std::string& symbol) {
+        return impedances.count(symbol) != 0;
+    });
+}
+
 struct Best {
     Expr expr;
     double cost = std::numeric_limits<double>::infinity();
@@ -227,6 +263,9 @@ Extraction extract_best(EGraph& graph, int root_class, int rounds) {
                         continue;
                     }
                     candidate = call(node.op, std::move(args));
+                    if (is_degenerate_divider(candidate)) {
+                        candidate_cost += kDegenerateDividerPenalty;
+                    }
                 }
 
                 if (better(candidate, candidate_cost, best[rep])) {
@@ -249,11 +288,19 @@ Extraction extract_best(EGraph& graph, int root_class, int rounds) {
     return Extraction{best[root].expr, best[root].cost};
 }
 
+int add_with_canonical_form(EGraph& graph, const Expr& expr) {
+    const int root = graph.add(simplify_expr(expr));
+    if (const auto canonical = canonical_form(expr)) {
+        graph.unite(root, graph.add(*canonical));
+    }
+    return root;
+}
+
 Expr optimize_expr(const Expr& expr,
                    const std::vector<Rewrite>& rules,
                    int max_iterations) {
     EGraph graph;
-    const int root = graph.add(simplify_expr(expr));
+    const int root = add_with_canonical_form(graph, expr);
     saturate(graph, rules, max_iterations);
     return simplify_expr(extract_best(graph, root).expr);
 }
