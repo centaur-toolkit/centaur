@@ -14,6 +14,7 @@ add_library(centaur_core
     src/mna.cpp
     src/netlist.cpp
     src/parser.cpp
+    src/rational.cpp
     src/rewrite.cpp
     src/solve.cpp
     src/topology.cpp
@@ -29,6 +30,10 @@ enable_testing()
 add_executable(centaur_tests tests/test_optimizer.cpp)
 target_link_libraries(centaur_tests PRIVATE centaur_core)
 add_test(NAME centaur_tests COMMAND centaur_tests)
+
+add_executable(centaur_rational_tests tests/test_rational.cpp)
+target_link_libraries(centaur_rational_tests PRIVATE centaur_core)
+add_test(NAME centaur_rational_tests COMMAND centaur_rational_tests)
 
 add_executable(centaur_chapter4_tests tests/test_chapter4.cpp)
 target_link_libraries(centaur_chapter4_tests PRIVATE centaur_core)
