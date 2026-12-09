@@ -30,6 +30,7 @@ add_library(centaur_core
     src/mna.cpp
     src/netlist.cpp
     src/parser.cpp
+    src/polynomial.cpp
     src/rational.cpp
     src/rewrite.cpp
     src/solve.cpp
@@ -50,6 +51,10 @@ add_test(NAME centaur_tests COMMAND centaur_tests)
 add_executable(centaur_rational_tests tests/test_rational.cpp)
 target_link_libraries(centaur_rational_tests PRIVATE centaur_core)
 add_test(NAME centaur_rational_tests COMMAND centaur_rational_tests)
+
+add_executable(centaur_polynomial_tests tests/test_polynomial.cpp)
+target_link_libraries(centaur_polynomial_tests PRIVATE centaur_core)
+add_test(NAME centaur_polynomial_tests COMMAND centaur_polynomial_tests)
 
 add_executable(centaur_format_tests tests/test_format.cpp)
 target_link_libraries(centaur_format_tests PRIVATE centaur_core)
