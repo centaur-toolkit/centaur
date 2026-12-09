@@ -20,6 +20,13 @@
 
 namespace {
 
+void expect_equal(const std::string& actual, const std::string& expected) {
+    if (actual != expected) {
+        std::cerr << "expected: " << expected << "\n  actual: " << actual << '\n';
+    }
+    assert(actual == expected);
+}
+
 analog::Expr value(const std::string& text) {
     return analog::atom(text);
 }
@@ -61,11 +68,11 @@ analog::Expr det3(const analog::Expr& a,
 }
 
 void expect_result(const std::string& text, const std::string& expected) {
-    assert(result_string(text) == expected);
+    expect_equal(result_string(text), expected);
 }
 
 void expect_result(const analog::Expr& expr, const std::string& expected) {
-    assert(result_string(expr) == expected);
+    expect_equal(result_string(expr), expected);
 }
 
 std::vector<analog::Constraint> constraints(
@@ -90,7 +97,7 @@ std::string solve_one(const std::vector<analog::Constraint>& system,
 void expect_solution(const std::vector<analog::Constraint>& system,
                      const std::string& variable,
                      const std::string& expected) {
-    assert(solve_one(system, variable) == expected);
+    expect_equal(solve_one(system, variable), expected);
 }
 
 void expect_solutions(const std::vector<analog::Constraint>& system,
@@ -149,15 +156,15 @@ void expect_voltage(const SolvedCircuit& solved,
                     const std::string& positive,
                     const std::string& negative,
                     const std::string& expected) {
-    assert(result_string(analog::voltage_between(solved.op, positive, negative)) ==
-           expected);
+    expect_equal(result_string(analog::voltage_between(solved.op, positive, negative)),
+                 expected);
 }
 
 void expect_current(const SolvedCircuit& solved,
                     const std::string& component,
                     const std::string& expected) {
-    assert(result_string(component_current(solved.circuit, solved.op, component)) ==
-           expected);
+    expect_equal(result_string(component_current(solved.circuit, solved.op, component)),
+                 expected);
 }
 
 void exercise_4_01_determinants() {
@@ -288,9 +295,8 @@ void exercise_4_15_dependent_source_power() {
     expect_solution(system, "I2", "-0.299911071587");
     expect_solution(system, "I3", "0.2563361494");
     expect_result(
-        "(mul 20 (sub 0.148332592263 -0.299911071587) "
-        "(sub 0.148332592263 0.2563361494))",
-        "-0.968238203198");
+        "(mul 20 (sub 1668/11245 -1349/4498) (sub 1668/11245 1153/4498))",
+        "-24486749/25290005");
 }
 
 void exercise_4_16_dependent_source_vo() {
@@ -400,11 +406,11 @@ void exercise_4_27_transistor_bias() {
         "(eq (add (mul (add (div (add 0.7 (mul 51 IB 250)) 700) IB) "
         "3000) 0.7 (mul 51 IB 250)) 9)",
     });
-    expect_solution(system, "IB", "7.52917300863e-05");
+    expect_solution(system, "IB", "0.0000752917300863");
     expect_result(
-        "(add 9 (neg (mul 1500 50 0.0000752917300863)) "
-        "(neg (mul 250 51 0.0000752917300863)))",
-        "2.39315068493");
+        "(add 9 (neg (mul 1500 50 371/4927500)) "
+        "(neg (mul 250 51 371/4927500)))",
+        "1747/730");
 }
 
 void exercise_4_28_determinants() {
@@ -526,8 +532,7 @@ void exercise_4_39_battery_power() {
         "(div V 0.5)) 0)",
     });
     expect_solution(system, "V", "180/17");
-    expect_result("(div (mul (div 180 17) (div 180 17)) 0.5)",
-                  "224.221453286");
+    expect_result("(div (mul (div 180 17) (div 180 17)) 0.5)", "64800/289");
     expect_result("224", "224");
 }
 
@@ -631,13 +636,13 @@ void exercise_4_52_bridge_loop_current() {
         "R2 right 0 2\n"
         "R6 left right 6\n"
         "I2 left right 2\n");
-    expect_current(solved, "R6", "3/8");
+    expect_current(solved, "R6", "0.375");
 }
 
 void exercise_4_53_node_voltages() {
     const auto solved = solve_circuit(
         "V8 0 v1 8\n"
-        "R6s v1 v2 0.16666666666666666\n"
+        "R6s v1 v2 1/6\n"
         "R2s v2 0 0.5\n"
         "I40 0 v2 40\n"
         "R8s v2 v3 0.125\n"
@@ -653,7 +658,7 @@ void exercise_4_54_node_voltages() {
         "R2s v1 0 0.5\n"
         "R4s v1 v2 0.25\n"
         "I18 v2 v1 18\n"
-        "R7s v2 0 0.14285714285714285\n"
+        "R7s v2 0 1/7\n"
         "I24 v2 0 24\n");
     expect_voltage(solved, "v1", "0", "5");
     expect_voltage(solved, "v2", "0", "-2");
@@ -665,7 +670,7 @@ void exercise_4_55_doubled_current_sources() {
         "R2s v1 0 0.5\n"
         "R4s v1 v2 0.25\n"
         "I36 v2 v1 36\n"
-        "R7s v2 0 0.14285714285714285\n"
+        "R7s v2 0 1/7\n"
         "I48 v2 0 48\n");
     expect_voltage(solved, "v1", "0", "10");
     expect_voltage(solved, "v2", "0", "-4");
@@ -677,7 +682,7 @@ void exercise_4_56_doubled_conductances() {
         "R4s v1 0 0.25\n"
         "R8s v1 v2 0.125\n"
         "I18 v2 v1 18\n"
-        "R14s v2 0 0.07142857142857142\n"
+        "R14s v2 0 1/14\n"
         "I24 v2 0 24\n");
     expect_voltage(solved, "v1", "0", "2.5");
     expect_voltage(solved, "v2", "0", "-1");
@@ -689,7 +694,7 @@ void exercise_4_57_changed_current_source() {
         "R2s v1 0 0.5\n"
         "R4s v1 v2 0.25\n"
         "I18 v2 v1 18\n"
-        "R7s v2 0 0.14285714285714285\n"
+        "R7s v2 0 1/7\n"
         "Iminus1 v2 0 -1\n");
     expect_voltage(solved, "v1", "0", "7");
     expect_voltage(solved, "v2", "0", "1");
@@ -738,7 +743,7 @@ void exercise_4_62_node_voltages() {
     const auto solved = solve_circuit(
         "I100 0 v1 100\n"
         "R2s v1 0 0.5\n"
-        "R6s v1 v2 0.16666666666666666\n"
+        "R6s v1 v2 1/6\n"
         "I176 v1 v2 176\n"
         "I112 v2 0 112\n"
         "R8s v2 v3 0.125\n"
@@ -754,7 +759,7 @@ void exercise_4_63_changed_current_sources() {
     const auto solved = solve_circuit(
         "I100 0 v1 100\n"
         "R2s v1 0 0.5\n"
-        "R6s v1 v2 0.16666666666666666\n"
+        "R6s v1 v2 1/6\n"
         "I108 v1 v2 108\n"
         "I110 v2 0 110\n"
         "R8s v2 v3 0.125\n"
@@ -793,11 +798,11 @@ void exercise_4_66_transistor_bias() {
         "(eq (add (mul (add (div (add 0.7 (mul 31 IB 500)) 1000) IB) "
         "4000) 0.7 (mul 31 IB 500)) 6)",
     });
-    expect_solution(system, "IB", "3.06748466258e-05");
+    expect_solution(system, "IB", "0.0000306748466258");
     expect_result(
-        "(add 6 (neg (mul 2000 30 0.0000306748466258)) "
-        "(neg (mul 500 31 0.0000306748466258)))",
-        "3.68404907975");
+        "(add 6 (neg (mul 2000 30 1/32600)) "
+        "(neg (mul 500 31 1/32600)))",
+        "1201/326");
 }
 
 void exercise_4_67_changed_transistor_bias() {
@@ -805,11 +810,11 @@ void exercise_4_67_changed_transistor_bias() {
         "(eq (add (mul (add (div (add 0.7 (mul 31 IB 500)) 1000) IB) "
         "4000) 0.7 (mul 31 IB 500)) 9)",
     });
-    expect_solution(system, "IB", "6.74846625767e-05");
+    expect_solution(system, "IB", "0.0000674846625767");
     expect_result(
-        "(add 9 (neg (mul 2500 30 0.0000674846625767)) "
-        "(neg (mul 500 31 0.0000674846625767)))",
-        "2.89263803681");
+        "(add 9 (neg (mul 2500 30 11/163000)) "
+        "(neg (mul 500 31 11/163000)))",
+        "943/326");
 }
 
 const std::map<std::string, std::function<void()>>& tests() {

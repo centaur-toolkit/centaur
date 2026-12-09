@@ -1,9 +1,7 @@
 #include "centaur/expr.h"
 
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
-#include <cstdlib>
 #include <iomanip>
 #include <numeric>
 #include <sstream>
@@ -29,17 +27,10 @@ bool is_inverse_of(const Expr& expr, const Expr& value) {
     return is_unary(expr, "inv") && expr.args[0] == value;
 }
 
-bool parse_plain_number(const std::string& text, double& value) {
-    if (text.empty()) {
-        return false;
-    }
-    char* end = nullptr;
-    errno = 0;
-    value = std::strtod(text.c_str(), &end);
-    return errno == 0 && end == text.c_str() + text.size();
-}
-
-std::string format_number(double value) {
+// Transitional: the constraint solver still computes in double precision and
+// hands its results over through numeric_atom(double). Twelve significant
+// digits keep its round-off out of the printed form.
+std::string format_double(double value) {
     if (std::abs(value) < 1e-12) {
         value = 0.0;
     }
@@ -55,37 +46,34 @@ std::string format_number(double value) {
 } // namespace
 
 bool parse_number(const std::string& text, double& value) {
-    if (parse_plain_number(text, value)) {
-        return true;
-    }
-
-    const auto slash = text.find('/');
-    if (slash == std::string::npos || slash == 0 || slash + 1 == text.size() ||
-        text.find('/', slash + 1) != std::string::npos) {
+    Rational exact;
+    if (!Rational::parse(text, exact)) {
         return false;
     }
-
-    double numerator = 0.0;
-    double denominator = 0.0;
-    if (!parse_plain_number(text.substr(0, slash), numerator) ||
-        !parse_plain_number(text.substr(slash + 1), denominator) ||
-        std::abs(denominator) < 1e-12) {
-        return false;
-    }
-    value = numerator / denominator;
+    value = exact.to_double();
     return true;
 }
 
+bool parse_rational(const std::string& text, Rational& value) {
+    return Rational::parse(text, value);
+}
+
 Expr numeric_atom(double value) {
-    return atom(format_number(value));
+    return atom(format_double(value));
+}
+
+Expr rational_atom(const Rational& value) {
+    return atom(value.to_string());
+}
+
+bool numeric_value(const Expr& expr, Rational& value) {
+    return expr.is_atom() && Rational::parse(expr.op, value);
 }
 
 namespace {
 
-bool numeric_value(const Expr& expr, double& value) {
-    return expr.is_atom() && parse_number(expr.op, value);
-}
-
+// Transitional companion to format_double(): shows a 12-digit decimal coming
+// from the double-precision solver as the small fraction it approximates.
 std::string simple_fraction(double value, const std::string& decimal_text) {
     if (decimal_text.find('.') == std::string::npos || decimal_text.size() < 10) {
         return {};
@@ -194,19 +182,13 @@ bool is_atom_value(const Expr& expr, const std::string& value) {
 }
 
 bool is_zero(const Expr& expr) {
-    double value = 0.0;
-    if (numeric_value(expr, value)) {
-        return std::abs(value) < 1e-12;
-    }
-    return is_atom_value(expr, "0");
+    Rational value;
+    return numeric_value(expr, value) && value.is_zero();
 }
 
 bool is_one(const Expr& expr) {
-    double value = 0.0;
-    if (numeric_value(expr, value)) {
-        return std::abs(value - 1.0) < 1e-12;
-    }
-    return is_atom_value(expr, "1");
+    Rational value;
+    return numeric_value(expr, value) && value == Rational(1);
 }
 
 bool is_commutative(const std::string& op) {
@@ -238,15 +220,12 @@ std::string to_string(const Expr& expr) {
 
 std::string to_result_string(const Expr& expr) {
     if (expr.is_atom()) {
-        double value = 0.0;
-        if (expr.op.find('/') == std::string::npos &&
-            parse_number(expr.op, value)) {
-            const auto fraction = simple_fraction(value, expr.op);
-            if (!fraction.empty()) {
-                return fraction;
-            }
+        Rational value;
+        if (!numeric_value(expr, value)) {
+            return expr.op;
         }
-        return expr.op;
+        const auto fraction = simple_fraction(value.to_double(), expr.op);
+        return fraction.empty() ? value.to_string() : fraction;
     }
 
     std::vector<std::string> rendered_args;
@@ -273,19 +252,15 @@ Expr make_add(Expr lhs, Expr rhs) {
     collect_add_terms(std::move(rhs), terms);
 
     std::vector<Expr> kept;
-    double numeric_sum = 0.0;
+    Rational numeric_sum;
     for (auto& term : terms) {
-        if (is_zero(term)) {
-            continue;
-        }
-
-        double value = 0.0;
+        Rational value;
         if (numeric_value(term, value)) {
-            numeric_sum += value;
+            numeric_sum = numeric_sum + value;
             continue;
         }
         if (is_unary(term, "neg") && numeric_value(term.args[0], value)) {
-            numeric_sum -= value;
+            numeric_sum = numeric_sum - value;
             continue;
         }
 
@@ -301,8 +276,8 @@ Expr make_add(Expr lhs, Expr rhs) {
             kept.push_back(std::move(term));
         }
     }
-    if (std::abs(numeric_sum) >= 1e-12) {
-        kept.push_back(numeric_atom(numeric_sum));
+    if (!numeric_sum.is_zero()) {
+        kept.push_back(rational_atom(numeric_sum));
     }
 
     if (kept.empty()) {
@@ -320,17 +295,13 @@ Expr make_add(Expr lhs, Expr rhs) {
             positive_terms.push_back(term.args[0]);
             continue;
         }
-
-        double numeric = 0.0;
-        if (numeric_value(term, numeric) && numeric < 0.0) {
-            positive_terms.push_back(numeric_atom(-numeric));
+        Rational numeric;
+        if (numeric_value(term, numeric) && numeric.sign() < 0) {
+            positive_terms.push_back(rational_atom(-numeric));
             continue;
         }
-
-        if (!is_unary(term, "neg")) {
-            all_negative = false;
-            break;
-        }
+        all_negative = false;
+        break;
     }
     if (all_negative) {
         Expr positive_sum = std::move(positive_terms[0]);
@@ -377,15 +348,18 @@ Expr make_mul(Expr lhs, Expr rhs) {
         return atom("0");
     }
 
-    double left_value = 0.0;
-    double right_value = 0.0;
-    if (numeric_value(lhs, left_value) && numeric_value(rhs, right_value)) {
-        return apply_sign(negative, numeric_atom(left_value * right_value));
+    const Rational minus_one(-1);
+    Rational left_value;
+    Rational right_value;
+    const bool left_numeric = numeric_value(lhs, left_value);
+    const bool right_numeric = numeric_value(rhs, right_value);
+    if (left_numeric && right_numeric) {
+        return apply_sign(negative, rational_atom(left_value * right_value));
     }
-    if (numeric_value(lhs, left_value) && std::abs(left_value + 1.0) < 1e-12) {
+    if (left_numeric && left_value == minus_one) {
         return apply_sign(!negative, std::move(rhs));
     }
-    if (numeric_value(rhs, right_value) && std::abs(right_value + 1.0) < 1e-12) {
+    if (right_numeric && right_value == minus_one) {
         return apply_sign(!negative, std::move(lhs));
     }
 
@@ -420,31 +394,30 @@ Expr make_div(Expr lhs, Expr rhs) {
         rhs = std::move(inner);
     }
 
-    double signed_value = 0.0;
-    if (numeric_value(lhs, signed_value) && signed_value < 0.0) {
+    Rational left_value;
+    Rational right_value;
+    bool left_numeric = numeric_value(lhs, left_value);
+    bool right_numeric = numeric_value(rhs, right_value);
+    if (left_numeric && left_value.sign() < 0) {
         negative = !negative;
-        lhs = numeric_atom(-signed_value);
+        left_value = -left_value;
+        lhs = rational_atom(left_value);
     }
-    if (numeric_value(rhs, signed_value) && signed_value < 0.0) {
+    if (right_numeric && right_value.sign() < 0) {
         negative = !negative;
-        rhs = numeric_atom(-signed_value);
+        right_value = -right_value;
+        rhs = rational_atom(right_value);
     }
 
     if (is_zero(lhs)) {
         return atom("0");
     }
 
-    double left_value = 0.0;
-    double right_value = 0.0;
-    if (numeric_value(lhs, left_value) && numeric_value(rhs, right_value) &&
-        std::abs(right_value) >= 1e-12) {
-        return apply_sign(negative, numeric_atom(left_value / right_value));
+    if (left_numeric && right_numeric && !right_value.is_zero()) {
+        return apply_sign(negative, rational_atom(left_value / right_value));
     }
-    if (numeric_value(lhs, left_value) && std::abs(left_value - 1.0) < 1e-12) {
+    if (left_numeric && left_value == Rational(1)) {
         return apply_sign(negative, make_inv(std::move(rhs)));
-    }
-    if (numeric_value(lhs, left_value) && std::abs(left_value + 1.0) < 1e-12) {
-        return apply_sign(!negative, make_inv(std::move(rhs)));
     }
 
     if (is_one(rhs)) {
@@ -468,12 +441,9 @@ Expr make_div(Expr lhs, Expr rhs) {
 }
 
 Expr make_neg(Expr value) {
-    if (is_zero(value)) {
-        return atom("0");
-    }
-    double numeric = 0.0;
+    Rational numeric;
     if (numeric_value(value, numeric)) {
-        return numeric_atom(-numeric);
+        return rational_atom(-numeric);
     }
     if (!value.is_atom() && value.op == "neg" && value.args.size() == 1) {
         return value.args[0];
@@ -482,12 +452,9 @@ Expr make_neg(Expr value) {
 }
 
 Expr make_inv(Expr value) {
-    if (is_one(value)) {
-        return atom("1");
-    }
-    double numeric = 0.0;
-    if (numeric_value(value, numeric) && std::abs(numeric) >= 1e-12) {
-        return numeric_atom(1.0 / numeric);
+    Rational numeric;
+    if (numeric_value(value, numeric) && !numeric.is_zero()) {
+        return rational_atom(Rational(1) / numeric);
     }
     if (!value.is_atom() && value.op == "neg" && value.args.size() == 1) {
         return make_neg(make_inv(value.args[0]));
@@ -508,23 +475,23 @@ Expr make_par(std::vector<Expr> values) {
     kept.reserve(flattened.size());
     std::vector<Expr> numeric_terms;
     numeric_terms.reserve(flattened.size());
-    double numeric_conductance = 0.0;
+    Rational numeric_conductance;
     for (auto& value : flattened) {
-        if (is_zero(value)) {
-            return atom("0");
-        }
-        double numeric = 0.0;
-        if (numeric_value(value, numeric) && std::abs(numeric) >= 1e-12) {
+        Rational numeric;
+        if (numeric_value(value, numeric)) {
+            if (numeric.is_zero()) {
+                return atom("0");
+            }
             numeric_terms.push_back(value);
-            numeric_conductance += 1.0 / numeric;
+            numeric_conductance = numeric_conductance + Rational(1) / numeric;
             continue;
         }
         kept.push_back(std::move(value));
     }
 
     if (!numeric_terms.empty()) {
-        if (std::abs(numeric_conductance) >= 1e-12) {
-            kept.push_back(numeric_atom(1.0 / numeric_conductance));
+        if (!numeric_conductance.is_zero()) {
+            kept.push_back(rational_atom(Rational(1) / numeric_conductance));
         } else {
             for (auto& value : numeric_terms) {
                 kept.push_back(std::move(value));

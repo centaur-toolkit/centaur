@@ -1,5 +1,7 @@
 #pragma once
 
+#include "centaur/rational.h"
+
 #include <string>
 #include <vector>
 
@@ -26,6 +28,11 @@ bool is_atom_value(const Expr& expr, const std::string& value);
 bool is_zero(const Expr& expr);
 bool is_one(const Expr& expr);
 bool is_commutative(const std::string& op);
+// Numbers are exact rationals written as decimal, scientific or ratio literals.
+bool parse_rational(const std::string& text, Rational& value);
+bool numeric_value(const Expr& expr, Rational& value);
+Expr rational_atom(const Rational& value);
+// Double-precision views, kept for the constraint solver.
 bool parse_number(const std::string& text, double& value);
 Expr numeric_atom(double value);
 

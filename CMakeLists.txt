@@ -1763,7 +1763,7 @@ set_tests_properties(
     exercise_3_77b_short_expression
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-        "18\\.0575035063"
+        "12875/713"
 )
 
 add_test(
@@ -1802,7 +1802,7 @@ set_tests_properties(
     exercise_3_77b_short_total_resistance
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-        "Vth in 0: 0[\r\n]+Rth in 0: 18\\.0575035063"
+        "Vth in 0: 0[\r\n]+Rth in 0: 12875/713"
 )
 
 add_test(

@@ -73,6 +73,34 @@ std::pair<std::string, std::string> thevenin_to_strings(const std::string& netli
     return thevenin_to_strings(analog::parse_netlist(netlist), positive, negative);
 }
 
+std::string node_voltage_string(const std::string& netlist, const std::string& node) {
+    const auto voltages = analog::solve_node_voltages(analog::parse_netlist(netlist));
+    return analog::to_result_string(
+        analog::optimize_expr(voltages.at(node), analog::analog_rules(), 12));
+}
+
+// Small and large physical magnitudes must not be rounded to zero or make the
+// MNA matrix look singular.
+void test_numeric_scale() {
+    assert(optimize_to_result_string("(add 1e-9 1e-9)") == "2e-9");
+    assert(optimize_to_result_string("(mul 2 3e-9)") == "6e-9");
+    assert(optimize_to_result_string("(par 1e-12 1e-12)") == "5e-13");
+    assert(optimize_to_result_string("(add 5e-13 R)") == "(add 5e-13 R)");
+    // Genuine cancellation is still exact.
+    assert(optimize_to_result_string("(sub 0.3 (add 0.1 0.2))") == "0");
+    assert(optimize_to_result_string("(sub 3e-9 (add 1e-9 2e-9))") == "0");
+
+    assert(node_voltage_string("V1 a 0 1\nR1 a b 1e12\nR2 b 0 1e12\n", "b") == "0.5");
+    assert(node_voltage_string("V1 a 0 10\nR1 a b 1e-9\nR2 b 0 1e-9\n", "b") == "5");
+    assert(node_voltage_string("V1 a 0 1e-9\nR1 a b 1\nR2 b 0 1\n", "b") == "5e-10");
+    // A 1 ohm resistor between two teraohm legs still counts, exactly.
+    assert(node_voltage_string(
+               "V1 a 0 1\nR1 a b 1e12\nR2 b c 1\nR3 c 0 1e12\nR4 b 0 1e12\n", "b") ==
+           "1000000000001/3000000000002");
+    // Exact arithmetic: nothing below a fixed threshold is mistaken for zero.
+    assert(optimize_to_result_string("(sub (add 1 1e-20) 1)") == "1e-20");
+}
+
 } // namespace
 
 int main() {
@@ -80,7 +108,7 @@ int main() {
            "(vdiv Vin R1 R2)");
     const auto two_thirds = analog::optimize_expr(
         analog::parse_expr("(div 2 3)"), analog::analog_rules(), 12);
-    assert(analog::to_string(two_thirds) == "0.666666666667");
+    assert(analog::to_string(two_thirds) == "2/3");
     assert(analog::to_result_string(two_thirds) == "2/3");
     assert(analog::to_result_string(analog::parse_expr("45.5")) == "45.5");
     assert(optimize_to_string("(div 90 10)") == "9");
@@ -156,7 +184,7 @@ int main() {
         analog::parse_expr("(inv (add (inv 2) (inv 4) (inv 8) (inv 10)))"),
         analog::analog_rules(),
         12);
-    assert(analog::to_string(exercise_3_54_conductance) == "1.02564102564");
+    assert(analog::to_string(exercise_3_54_conductance) == "40/39");
     assert(analog::to_result_string(exercise_3_54_conductance) == "40/39");
     assert(optimize_to_string("(add (inv 2) (inv 4) (inv 8) (inv 10))") ==
            "0.975");
@@ -222,7 +250,7 @@ int main() {
         12);
     assert(analog::to_result_string(exercise_3_59_current) == "1/3");
     assert(optimize_to_string("(mul 2 (div 4 (add 2 4 6)) (div 4 (add 2 4 6)))") ==
-           "0.222222222222");
+           "2/9");
     assert(analog::to_result_string(analog::optimize_expr(
                analog::parse_expr(
                    "(mul 4 (div 4 (add 2 4 6)) (div 4 (add 2 4 6)))"),
@@ -309,7 +337,7 @@ int main() {
                "(add 7 8 (par 10 (add 3 5) (add 8 4)))") == "675/37");
     assert(optimize_to_result_string(
                "(add 7 8 (par 10 (add (par 3 8) (par 5 4))))") ==
-           "18.0575035063");
+           "12875/713");
     assert(optimize_to_result_string(
                "(mul 15 (div (inv 4) (add (inv 4) (inv 6) (inv 8) (inv 12))))") ==
            "6");
@@ -404,7 +432,7 @@ int main() {
     assert(optimize_to_string("(add (inv 1) (inv 0.5) (inv 0.25) (inv 0.125))") ==
            "15");
     assert(optimize_to_string("(inv (add (inv 1) (inv 0.5) (inv 0.25) (inv 0.125)))") ==
-           "0.0666666666667");
+           "1/15");
 
     const std::string parallel =
         optimize_to_string("(div 1 (add (inv R1) (inv R2)))");
@@ -647,7 +675,7 @@ int main() {
     assert(optimize_to_string(substitute_atoms(
                multi_self_controlled_current.circuit.components[0].value,
                {{"R", "10"}, {"k1", "3"}, {"k2", "0.5"}})) ==
-           "2.85714285714");
+           "20/7");
 
     const auto protected_self_controlled_current = analog::rewrite_topology(
         analog::parse_netlist(
@@ -767,6 +795,8 @@ int main() {
     const auto exercise_3_26_voltages = analog::solve_node_voltages(exercise_3_26);
     assert(analog::to_string(analog::optimize_expr(
                exercise_3_26_voltages.at("v1"), analog::analog_rules(), 12)) == "-6");
+
+    test_numeric_scale();
 
     return 0;
 }
