@@ -32,9 +32,6 @@ bool is_commutative(const std::string& op);
 bool parse_rational(const std::string& text, Rational& value);
 bool numeric_value(const Expr& expr, Rational& value);
 Expr rational_atom(const Rational& value);
-// Double-precision views, kept for the constraint solver.
-bool parse_number(const std::string& text, double& value);
-Expr numeric_atom(double value);
 
 std::string to_string(const Expr& expr);
 std::string to_result_string(const Expr& expr);

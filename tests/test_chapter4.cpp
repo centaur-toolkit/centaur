@@ -291,9 +291,9 @@ void exercise_4_15_dependent_source_power() {
         "(eq (add (mul -35 I1) (mul 64 I2) (mul -18 I3)) -29)",
         "(eq (add (mul -35 I1) (mul 2 I2) (mul 46 I3)) 6)",
     });
-    expect_solution(system, "I1", "0.148332592263");
-    expect_solution(system, "I2", "-0.299911071587");
-    expect_solution(system, "I3", "0.2563361494");
+    expect_solution(system, "I1", "1668/11245");
+    expect_solution(system, "I2", "-1349/4498");
+    expect_solution(system, "I3", "1153/4498");
     expect_result(
         "(mul 20 (sub 1668/11245 -1349/4498) (sub 1668/11245 1153/4498))",
         "-24486749/25290005");
@@ -406,7 +406,7 @@ void exercise_4_27_transistor_bias() {
         "(eq (add (mul (add (div (add 0.7 (mul 51 IB 250)) 700) IB) "
         "3000) 0.7 (mul 51 IB 250)) 9)",
     });
-    expect_solution(system, "IB", "0.0000752917300863");
+    expect_solution(system, "IB", "371/4927500");
     expect_result(
         "(add 9 (neg (mul 1500 50 371/4927500)) "
         "(neg (mul 250 51 371/4927500)))",
@@ -798,7 +798,7 @@ void exercise_4_66_transistor_bias() {
         "(eq (add (mul (add (div (add 0.7 (mul 31 IB 500)) 1000) IB) "
         "4000) 0.7 (mul 31 IB 500)) 6)",
     });
-    expect_solution(system, "IB", "0.0000306748466258");
+    expect_solution(system, "IB", "1/32600");
     expect_result(
         "(add 6 (neg (mul 2000 30 1/32600)) "
         "(neg (mul 500 31 1/32600)))",
@@ -810,7 +810,7 @@ void exercise_4_67_changed_transistor_bias() {
         "(eq (add (mul (add (div (add 0.7 (mul 31 IB 500)) 1000) IB) "
         "4000) 0.7 (mul 31 IB 500)) 9)",
     });
-    expect_solution(system, "IB", "0.0000674846625767");
+    expect_solution(system, "IB", "11/163000");
     expect_result(
         "(add 9 (neg (mul 2500 30 11/163000)) "
         "(neg (mul 500 31 11/163000)))",

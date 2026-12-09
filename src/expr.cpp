@@ -1,9 +1,6 @@
 #include "centaur/expr.h"
 
 #include <algorithm>
-#include <cmath>
-#include <iomanip>
-#include <numeric>
 #include <sstream>
 #include <tuple>
 #include <utility>
@@ -27,39 +24,10 @@ bool is_inverse_of(const Expr& expr, const Expr& value) {
     return is_unary(expr, "inv") && expr.args[0] == value;
 }
 
-// Transitional: the constraint solver still computes in double precision and
-// hands its results over through numeric_atom(double). Twelve significant
-// digits keep its round-off out of the printed form.
-std::string format_double(double value) {
-    if (std::abs(value) < 1e-12) {
-        value = 0.0;
-    }
-    const double rounded = std::round(value);
-    if (std::abs(value - rounded) < 1e-8) {
-        value = rounded;
-    }
-    std::ostringstream out;
-    out << std::setprecision(12) << value;
-    return out.str();
-}
-
 } // namespace
-
-bool parse_number(const std::string& text, double& value) {
-    Rational exact;
-    if (!Rational::parse(text, exact)) {
-        return false;
-    }
-    value = exact.to_double();
-    return true;
-}
 
 bool parse_rational(const std::string& text, Rational& value) {
     return Rational::parse(text, value);
-}
-
-Expr numeric_atom(double value) {
-    return atom(format_double(value));
 }
 
 Expr rational_atom(const Rational& value) {
@@ -71,47 +39,6 @@ bool numeric_value(const Expr& expr, Rational& value) {
 }
 
 namespace {
-
-// Transitional companion to format_double(): shows a 12-digit decimal coming
-// from the double-precision solver as the small fraction it approximates.
-std::string simple_fraction(double value, const std::string& decimal_text) {
-    if (decimal_text.find('.') == std::string::npos || decimal_text.size() < 10) {
-        return {};
-    }
-
-    const double magnitude = std::abs(value);
-    const double tolerance = 1e-10 * std::max(1.0, magnitude);
-    long long best_numerator = 0;
-    int best_denominator = 0;
-    double best_error = tolerance;
-
-    for (int denominator = 2; denominator <= 100; ++denominator) {
-        const auto numerator =
-            static_cast<long long>(std::llround(value * denominator));
-        const double approximated =
-            static_cast<double>(numerator) / static_cast<double>(denominator);
-        const double error = std::abs(value - approximated);
-        if (error <= best_error) {
-            best_error = error;
-            best_numerator = numerator;
-            best_denominator = denominator;
-        }
-    }
-
-    if (best_denominator == 0) {
-        return {};
-    }
-
-    const auto divisor = std::gcd(std::llabs(best_numerator),
-                                  static_cast<long long>(best_denominator));
-    best_numerator /= divisor;
-    best_denominator /= static_cast<int>(divisor);
-
-    std::ostringstream out;
-    out << best_numerator << '/' << best_denominator;
-    const std::string fraction = out.str();
-    return fraction.size() < decimal_text.size() ? fraction : std::string{};
-}
 
 void collect_add_terms(Expr expr, std::vector<Expr>& terms) {
     if (!expr.is_atom() && expr.op == "add") {
@@ -224,8 +151,7 @@ std::string to_result_string(const Expr& expr) {
         if (!numeric_value(expr, value)) {
             return expr.op;
         }
-        const auto fraction = simple_fraction(value.to_double(), expr.op);
-        return fraction.empty() ? value.to_string() : fraction;
+        return value.to_string();
     }
 
     std::vector<std::string> rendered_args;

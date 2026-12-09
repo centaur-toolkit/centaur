@@ -101,6 +101,47 @@ void test_numeric_scale() {
     assert(optimize_to_result_string("(sub (add 1 1e-20) 1)") == "1e-20");
 }
 
+std::vector<std::string> solution_strings(const std::vector<std::string>& constraint_texts,
+                                          const std::string& variable) {
+    std::vector<analog::Constraint> constraints;
+    for (const auto& text : constraint_texts) {
+        constraints.push_back(analog::parse_constraint(analog::parse_expr(text)));
+    }
+    std::vector<std::string> rendered;
+    for (const auto& solution : analog::solve_constraints_for(constraints, variable)) {
+        std::string prefix;
+        if (solution.op != analog::RelationOp::Equal) {
+            prefix = analog::constraint_op_text(solution.op) + " ";
+        }
+        rendered.push_back(prefix + analog::to_result_string(solution.value));
+    }
+    return rendered;
+}
+
+using Strings = std::vector<std::string>;
+
+// The constraint solver works in exact rationals: no tolerance decides
+// whether a coefficient or a root is zero, and irrational roots stay symbolic.
+void test_exact_solver() {
+    assert(solution_strings({"(eq (mul 1e-9 R) 3e-18)"}, "R") == Strings{"3e-9"});
+    assert(solution_strings({"(eq (mul R R) 2)"}, "R") ==
+           (Strings{"(neg (sqrt 2))", "(sqrt 2)"}));
+    assert(solution_strings({"(eq (mul R R) 8)"}, "R") ==
+           (Strings{"(neg (mul 2 (sqrt 2)))", "(mul 2 (sqrt 2))"}));
+    assert(solution_strings({"(eq (add (mul R R) R) 1)"}, "R") ==
+           (Strings{"(neg (add 0.5 (mul 0.5 (sqrt 5))))",
+                    "(add -0.5 (mul 0.5 (sqrt 5)))"}));
+    assert(solution_strings({"(eq (mul -3 R R) -2)"}, "R") ==
+           (Strings{"(neg (mul 1/3 (sqrt 6)))", "(mul 1/3 (sqrt 6))"}));
+    assert(solution_strings({"(eq (mul R R) -4)"}, "R").empty());
+    // A root that makes a denominator vanish is not a solution.
+    assert(solution_strings({"(eq (div (mul R R) (sub R 1)) (div 1 (sub R 1)))"}, "R") ==
+           Strings{"-1"});
+    // Linear systems with widely scaled coefficients stay exact.
+    assert(solution_strings({"(eq (add (mul 1e-12 x) y) 1)", "(eq (sub x y) 0)"}, "x") ==
+           Strings{"1000000000000/1000000000001"});
+}
+
 } // namespace
 
 int main() {
@@ -797,6 +838,7 @@ int main() {
                exercise_3_26_voltages.at("v1"), analog::analog_rules(), 12)) == "-6");
 
     test_numeric_scale();
+    test_exact_solver();
 
     return 0;
 }

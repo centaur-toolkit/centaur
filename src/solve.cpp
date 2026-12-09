@@ -1,7 +1,6 @@
 #include "centaur/solve.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <map>
 #include <optional>
@@ -23,107 +22,95 @@ bool contains_variable(const Expr& expr, const std::string& variable) {
     return false;
 }
 
-std::optional<double> evaluate_numeric(const Expr& expr,
+std::optional<Rational> evaluate_exact(const Expr& expr,
                                        const std::string& variable,
-                                       double variable_value) {
+                                       const Rational& variable_value) {
     if (expr.is_atom()) {
         if (expr.op == variable) {
             return variable_value;
         }
-        double value = 0.0;
-        if (parse_number(expr.op, value)) {
+        Rational value;
+        if (numeric_value(expr, value)) {
             return value;
         }
         return std::nullopt;
     }
 
-    if (expr.op == "neg" && expr.args.size() == 1) {
-        auto value = evaluate_numeric(expr.args[0], variable, variable_value);
+    std::vector<Rational> values;
+    values.reserve(expr.args.size());
+    for (const auto& arg : expr.args) {
+        auto value = evaluate_exact(arg, variable, variable_value);
         if (!value.has_value()) {
             return std::nullopt;
         }
-        return -*value;
+        values.push_back(std::move(*value));
     }
-    if (expr.op == "inv" && expr.args.size() == 1) {
-        auto value = evaluate_numeric(expr.args[0], variable, variable_value);
-        if (!value.has_value() || std::abs(*value) < 1e-12) {
+
+    if (expr.op == "neg" && values.size() == 1) {
+        return -values[0];
+    }
+    if (expr.op == "inv" && values.size() == 1) {
+        if (values[0].is_zero()) {
             return std::nullopt;
         }
-        return 1.0 / *value;
+        return Rational(1) / values[0];
     }
     if (expr.op == "add") {
-        double sum = 0.0;
-        for (const auto& arg : expr.args) {
-            auto value = evaluate_numeric(arg, variable, variable_value);
-            if (!value.has_value()) {
-                return std::nullopt;
-            }
-            sum += *value;
+        Rational sum;
+        for (const auto& value : values) {
+            sum = sum + value;
         }
         return sum;
     }
     if (expr.op == "mul") {
-        double product = 1.0;
-        for (const auto& arg : expr.args) {
-            auto value = evaluate_numeric(arg, variable, variable_value);
-            if (!value.has_value()) {
-                return std::nullopt;
-            }
-            product *= *value;
+        Rational product(1);
+        for (const auto& value : values) {
+            product = product * value;
         }
         return product;
     }
-    if (expr.op == "sub" && expr.args.size() == 2) {
-        auto lhs = evaluate_numeric(expr.args[0], variable, variable_value);
-        auto rhs = evaluate_numeric(expr.args[1], variable, variable_value);
-        if (!lhs.has_value() || !rhs.has_value()) {
-            return std::nullopt;
-        }
-        return *lhs - *rhs;
+    if (expr.op == "sub" && values.size() == 2) {
+        return values[0] - values[1];
     }
-    if (expr.op == "div" && expr.args.size() == 2) {
-        auto lhs = evaluate_numeric(expr.args[0], variable, variable_value);
-        auto rhs = evaluate_numeric(expr.args[1], variable, variable_value);
-        if (!lhs.has_value() || !rhs.has_value() || std::abs(*rhs) < 1e-12) {
+    if (expr.op == "div" && values.size() == 2) {
+        if (values[1].is_zero()) {
             return std::nullopt;
         }
-        return *lhs / *rhs;
+        return values[0] / values[1];
     }
     if (expr.op == "par") {
-        double conductance = 0.0;
-        for (const auto& arg : expr.args) {
-            auto value = evaluate_numeric(arg, variable, variable_value);
-            if (!value.has_value() || std::abs(*value) < 1e-12) {
+        Rational conductance;
+        for (const auto& value : values) {
+            if (value.is_zero()) {
                 return std::nullopt;
             }
-            conductance += 1.0 / *value;
+            conductance = conductance + Rational(1) / value;
         }
-        if (std::abs(conductance) < 1e-12) {
+        if (conductance.is_zero()) {
             return std::nullopt;
         }
-        return 1.0 / conductance;
+        return Rational(1) / conductance;
     }
-    if (expr.op == "vdiv" && expr.args.size() == 3) {
-        auto input = evaluate_numeric(expr.args[0], variable, variable_value);
-        auto top = evaluate_numeric(expr.args[1], variable, variable_value);
-        auto bottom = evaluate_numeric(expr.args[2], variable, variable_value);
-        if (!input.has_value() || !top.has_value() || !bottom.has_value()) {
+    if (expr.op == "vdiv" && values.size() == 3) {
+        const Rational denominator = values[1] + values[2];
+        if (denominator.is_zero()) {
             return std::nullopt;
         }
-        const double denominator = *top + *bottom;
-        if (std::abs(denominator) < 1e-12) {
-            return std::nullopt;
-        }
-        return *input * *bottom / denominator;
+        return values[0] * values[2] / denominator;
     }
 
     return std::nullopt;
 }
 
-bool constraint_holds(RelationOp op, double lhs, double rhs);
+bool constraint_holds(RelationOp op, const Rational& lhs, const Rational& rhs);
+bool constraint_satisfied_at(const Constraint& constraint,
+                             const std::string& variable,
+                             const Rational& variable_value);
 
+// Polynomials in the solve variable with exact rational coefficients, lowest
+// degree first and no trailing (leading-term) zeros.
 struct Polynomial {
-    std::vector<double> coefficients;
+    std::vector<Rational> coefficients;
 };
 
 struct RationalPolynomial {
@@ -132,25 +119,19 @@ struct RationalPolynomial {
 };
 
 void normalize(Polynomial& polynomial) {
-    double scale = 1.0;
-    for (const double coefficient_value : polynomial.coefficients) {
-        scale = std::max(scale, std::abs(coefficient_value));
-    }
-    const double tolerance = 1e-10 * scale;
-    while (!polynomial.coefficients.empty() &&
-           std::abs(polynomial.coefficients.back()) < tolerance) {
+    while (!polynomial.coefficients.empty() && polynomial.coefficients.back().is_zero()) {
         polynomial.coefficients.pop_back();
     }
 }
 
-Polynomial constant_poly(double value) {
+Polynomial constant_poly(const Rational& value) {
     Polynomial result{{value}};
     normalize(result);
     return result;
 }
 
 Polynomial variable_poly() {
-    return Polynomial{{0.0, 1.0}};
+    return Polynomial{{Rational(0), Rational(1)}};
 }
 
 int degree(const Polynomial& polynomial) {
@@ -159,16 +140,16 @@ int degree(const Polynomial& polynomial) {
                : static_cast<int>(polynomial.coefficients.size()) - 1;
 }
 
-double coefficient(const Polynomial& polynomial, std::size_t index) {
+Rational coefficient(const Polynomial& polynomial, std::size_t index) {
     return index < polynomial.coefficients.size() ? polynomial.coefficients[index]
-                                                  : 0.0;
+                                                  : Rational(0);
 }
 
 Polynomial add_poly(const Polynomial& lhs, const Polynomial& rhs) {
     const std::size_t size =
         std::max(lhs.coefficients.size(), rhs.coefficients.size());
     Polynomial result;
-    result.coefficients.resize(size, 0.0);
+    result.coefficients.resize(size);
     for (std::size_t i = 0; i < size; ++i) {
         result.coefficients[i] = coefficient(lhs, i) + coefficient(rhs, i);
     }
@@ -178,15 +159,10 @@ Polynomial add_poly(const Polynomial& lhs, const Polynomial& rhs) {
 
 Polynomial neg_poly(const Polynomial& value) {
     Polynomial result = value;
-    for (double& coefficient_value : result.coefficients) {
+    for (auto& coefficient_value : result.coefficients) {
         coefficient_value = -coefficient_value;
     }
-    normalize(result);
     return result;
-}
-
-Polynomial sub_poly(const Polynomial& lhs, const Polynomial& rhs) {
-    return add_poly(lhs, neg_poly(rhs));
 }
 
 Polynomial mul_poly(const Polynomial& lhs, const Polynomial& rhs) {
@@ -195,30 +171,20 @@ Polynomial mul_poly(const Polynomial& lhs, const Polynomial& rhs) {
     }
 
     Polynomial result;
-    result.coefficients.resize(lhs.coefficients.size() + rhs.coefficients.size() - 1,
-                               0.0);
+    result.coefficients.resize(lhs.coefficients.size() + rhs.coefficients.size() - 1);
     for (std::size_t i = 0; i < lhs.coefficients.size(); ++i) {
         for (std::size_t j = 0; j < rhs.coefficients.size(); ++j) {
-            result.coefficients[i + j] += lhs.coefficients[i] * rhs.coefficients[j];
+            result.coefficients[i + j] =
+                result.coefficients[i + j] + lhs.coefficients[i] * rhs.coefficients[j];
         }
     }
     normalize(result);
     return result;
 }
 
-double evaluate_poly(const Polynomial& polynomial, double value) {
-    double result = 0.0;
-    for (auto iter = polynomial.coefficients.rbegin();
-         iter != polynomial.coefficients.rend();
-         ++iter) {
-        result = result * value + *iter;
-    }
-    return result;
-}
-
-Polynomial scale_poly(Polynomial polynomial, double factor) {
-    for (double& coefficient_value : polynomial.coefficients) {
-        coefficient_value *= factor;
+Polynomial scale_poly(Polynomial polynomial, const Rational& factor) {
+    for (auto& coefficient_value : polynomial.coefficients) {
+        coefficient_value = coefficient_value * factor;
     }
     normalize(polynomial);
     return polynomial;
@@ -229,11 +195,8 @@ Polynomial monic_poly(Polynomial polynomial) {
     if (polynomial.coefficients.empty()) {
         return polynomial;
     }
-    const double leading = polynomial.coefficients.back();
-    if (std::abs(leading) < 1e-12) {
-        return Polynomial{};
-    }
-    return scale_poly(std::move(polynomial), 1.0 / leading);
+    const Rational leading = polynomial.coefficients.back();
+    return scale_poly(std::move(polynomial), Rational(1) / leading);
 }
 
 std::pair<Polynomial, Polynomial> div_mod_poly(Polynomial dividend,
@@ -244,27 +207,25 @@ std::pair<Polynomial, Polynomial> div_mod_poly(Polynomial dividend,
     }
 
     const int divisor_degree = degree(divisor);
-    const double divisor_leading = coefficient(divisor, divisor_degree);
-    if (std::abs(divisor_leading) < 1e-12) {
-        return {Polynomial{}, dividend};
-    }
+    const Rational divisor_leading =
+        coefficient(divisor, static_cast<std::size_t>(divisor_degree));
 
     Polynomial quotient;
     if (degree(dividend) >= divisor_degree) {
         quotient.coefficients.resize(
-            static_cast<std::size_t>(degree(dividend) - divisor_degree + 1),
-            0.0);
+            static_cast<std::size_t>(degree(dividend) - divisor_degree + 1));
     }
 
-    while (!dividend.coefficients.empty() &&
-           degree(dividend) >= divisor_degree) {
+    while (!dividend.coefficients.empty() && degree(dividend) >= divisor_degree) {
         const int shift = degree(dividend) - divisor_degree;
-        const double factor =
-            coefficient(dividend, degree(dividend)) / divisor_leading;
-        quotient.coefficients[static_cast<std::size_t>(shift)] += factor;
+        const Rational factor =
+            coefficient(dividend, static_cast<std::size_t>(degree(dividend))) /
+            divisor_leading;
+        quotient.coefficients[static_cast<std::size_t>(shift)] =
+            quotient.coefficients[static_cast<std::size_t>(shift)] + factor;
         for (int i = 0; i <= divisor_degree; ++i) {
-            dividend.coefficients[static_cast<std::size_t>(i + shift)] -=
-                factor * coefficient(divisor, static_cast<std::size_t>(i));
+            auto& slot = dividend.coefficients[static_cast<std::size_t>(i + shift)];
+            slot = slot - factor * coefficient(divisor, static_cast<std::size_t>(i));
         }
         normalize(dividend);
     }
@@ -288,7 +249,7 @@ RationalPolynomial reduce_rational(RationalPolynomial value) {
     normalize(value.numerator);
     normalize(value.denominator);
     if (value.numerator.coefficients.empty()) {
-        return RationalPolynomial{Polynomial{}, constant_poly(1.0)};
+        return RationalPolynomial{Polynomial{}, constant_poly(Rational(1))};
     }
     if (value.denominator.coefficients.empty()) {
         return value;
@@ -300,26 +261,23 @@ RationalPolynomial reduce_rational(RationalPolynomial value) {
         value.denominator = div_mod_poly(value.denominator, common).first;
     }
 
-    const double denominator_leading =
-        coefficient(value.denominator,
-                    static_cast<std::size_t>(degree(value.denominator)));
-    if (std::abs(denominator_leading) >= 1e-12 &&
-        std::abs(denominator_leading - 1.0) >= 1e-12) {
-        value.numerator =
-            scale_poly(std::move(value.numerator), 1.0 / denominator_leading);
-        value.denominator =
-            scale_poly(std::move(value.denominator), 1.0 / denominator_leading);
+    const Rational denominator_leading = coefficient(
+        value.denominator, static_cast<std::size_t>(degree(value.denominator)));
+    if (denominator_leading != Rational(1)) {
+        const Rational factor = Rational(1) / denominator_leading;
+        value.numerator = scale_poly(std::move(value.numerator), factor);
+        value.denominator = scale_poly(std::move(value.denominator), factor);
     }
 
     return value;
 }
 
-RationalPolynomial rational_constant(double value) {
-    return RationalPolynomial{constant_poly(value), constant_poly(1.0)};
+RationalPolynomial rational_constant(const Rational& value) {
+    return RationalPolynomial{constant_poly(value), constant_poly(Rational(1))};
 }
 
 RationalPolynomial rational_variable() {
-    return RationalPolynomial{variable_poly(), constant_poly(1.0)};
+    return RationalPolynomial{variable_poly(), constant_poly(Rational(1))};
 }
 
 RationalPolynomial add_rational(const RationalPolynomial& lhs,
@@ -364,8 +322,8 @@ std::optional<RationalPolynomial> rational_from_expr(
         if (expr.op == variable) {
             return rational_variable();
         }
-        double value = 0.0;
-        if (parse_number(expr.op, value)) {
+        Rational value;
+        if (numeric_value(expr, value)) {
             return rational_constant(value);
         }
         return std::nullopt;
@@ -383,10 +341,10 @@ std::optional<RationalPolynomial> rational_from_expr(
         if (!value.has_value()) {
             return std::nullopt;
         }
-        return div_rational(rational_constant(1.0), *value);
+        return div_rational(rational_constant(Rational(1)), *value);
     }
     if (expr.op == "add") {
-        RationalPolynomial result = rational_constant(0.0);
+        RationalPolynomial result = rational_constant(Rational(0));
         for (const auto& arg : expr.args) {
             auto value = rational_from_expr(arg, variable);
             if (!value.has_value()) {
@@ -405,7 +363,7 @@ std::optional<RationalPolynomial> rational_from_expr(
         return sub_rational(*lhs, *rhs);
     }
     if (expr.op == "mul") {
-        RationalPolynomial result = rational_constant(1.0);
+        RationalPolynomial result = rational_constant(Rational(1));
         for (const auto& arg : expr.args) {
             auto value = rational_from_expr(arg, variable);
             if (!value.has_value()) {
@@ -424,19 +382,19 @@ std::optional<RationalPolynomial> rational_from_expr(
         return div_rational(*lhs, *rhs);
     }
     if (expr.op == "par") {
-        RationalPolynomial conductance = rational_constant(0.0);
+        RationalPolynomial conductance = rational_constant(Rational(0));
         for (const auto& arg : expr.args) {
             auto value = rational_from_expr(arg, variable);
             if (!value.has_value()) {
                 return std::nullopt;
             }
-            auto inverse = div_rational(rational_constant(1.0), *value);
+            auto inverse = div_rational(rational_constant(Rational(1)), *value);
             if (!inverse.has_value()) {
                 return std::nullopt;
             }
             conductance = add_rational(conductance, *inverse);
         }
-        return div_rational(rational_constant(1.0), conductance);
+        return div_rational(rational_constant(Rational(1)), conductance);
     }
     if (expr.op == "vdiv" && expr.args.size() == 3) {
         auto input = rational_from_expr(expr.args[0], variable);
@@ -453,7 +411,64 @@ std::optional<RationalPolynomial> rational_from_expr(
     return std::nullopt;
 }
 
-std::vector<ConstraintSolution> solve_numeric_equality_roots(
+// floor(sqrt(value)) for value >= 0, by integer Newton iteration.
+BigInt integer_sqrt(const BigInt& value) {
+    if (value.sign() <= 0) {
+        return BigInt(0);
+    }
+    // 10^ceil(digits/2) >= sqrt(value): a valid starting point from above.
+    const auto digits = static_cast<unsigned>(value.to_string().size());
+    BigInt estimate = BigInt::pow10((digits + 1) / 2);
+    const BigInt two(2);
+    while (true) {
+        const BigInt next = (estimate + value / estimate) / two;
+        if (next >= estimate) {
+            return estimate;
+        }
+        estimate = next;
+    }
+}
+
+std::optional<Rational> exact_sqrt(const Rational& value) {
+    if (value.sign() < 0) {
+        return std::nullopt;
+    }
+    const BigInt numerator_root = integer_sqrt(value.numerator());
+    const BigInt denominator_root = integer_sqrt(value.denominator());
+    if (numerator_root * numerator_root != value.numerator() ||
+        denominator_root * denominator_root != value.denominator()) {
+        return std::nullopt;
+    }
+    return Rational(numerator_root, denominator_root);
+}
+
+// Writes sqrt(value) as factor * sqrt(radicand) with an integer radicand from
+// which small square factors (primes below 1000) have been pulled out.
+std::pair<Rational, Rational> split_square_factor(const Rational& value) {
+    // sqrt(p/q) = sqrt(p*q) / q
+    BigInt radicand = value.numerator() * value.denominator();
+    BigInt outside(1);
+    for (long long prime = 2; prime < 1000; ++prime) {
+        bool is_prime = true;
+        for (long long divisor = 2; divisor * divisor <= prime; ++divisor) {
+            if (prime % divisor == 0) {
+                is_prime = false;
+                break;
+            }
+        }
+        if (!is_prime) {
+            continue;
+        }
+        const BigInt square(prime * prime);
+        while ((radicand % square).is_zero()) {
+            radicand = radicand / square;
+            outside = outside * BigInt(prime);
+        }
+    }
+    return {Rational(outside, value.denominator()), Rational(radicand, BigInt(1))};
+}
+
+std::vector<ConstraintSolution> solve_polynomial_equality_roots(
     const Constraint& constraint,
     const std::string& variable) {
     if (constraint.op != RelationOp::Equal) {
@@ -466,88 +481,84 @@ std::vector<ConstraintSolution> solve_numeric_equality_roots(
         return {};
     }
 
-    Polynomial equation =
-        sub_poly(mul_poly(lhs->numerator, rhs->denominator),
-                 mul_poly(rhs->numerator, lhs->denominator));
-    normalize(equation);
+    // Roots of lhs - rhs, as a reduced rational function, are the roots of its
+    // numerator; common factors such as a shared denominator cancel first.
+    const Polynomial equation = sub_rational(*lhs, *rhs).numerator;
 
-    std::vector<double> roots;
+    std::vector<Rational> roots;
     const int polynomial_degree = degree(equation);
     if (polynomial_degree == 1) {
-        const double a = coefficient(equation, 1);
-        if (std::abs(a) >= 1e-12) {
-            roots.push_back(-coefficient(equation, 0) / a);
-        }
+        roots.push_back(-coefficient(equation, 0) / coefficient(equation, 1));
     } else if (polynomial_degree == 2) {
-        const double a = coefficient(equation, 2);
-        const double b = coefficient(equation, 1);
-        const double c = coefficient(equation, 0);
-        const double discriminant = b * b - 4.0 * a * c;
-        const double tolerance = 1e-9 * std::max({1.0, std::abs(b * b),
-                                                  std::abs(4.0 * a * c)});
-        if (std::abs(a) < 1e-12) {
-            if (std::abs(b) >= 1e-12) {
-                roots.push_back(-c / b);
-            }
-        } else if (discriminant >= -tolerance) {
-            const double root_discriminant =
-                std::sqrt(std::max(0.0, discriminant));
-            roots.push_back((-b - root_discriminant) / (2.0 * a));
-            roots.push_back((-b + root_discriminant) / (2.0 * a));
+        const Rational a = coefficient(equation, 2);
+        const Rational b = coefficient(equation, 1);
+        const Rational c = coefficient(equation, 0);
+        const Rational discriminant = b * b - Rational(4) * a * c;
+        if (discriminant.sign() < 0) {
+            return {};
         }
+        const auto root_discriminant = exact_sqrt(discriminant);
+        if (!root_discriminant.has_value()) {
+            // Irrational pair (-b -+ sqrt(D)) / 2a. The quadratic is then
+            // irreducible over the rationals, so a denominator vanishes at
+            // these roots exactly when the quadratic divides it.
+            if (div_mod_poly(lhs->denominator, equation).second.coefficients.empty() ||
+                div_mod_poly(rhs->denominator, equation).second.coefficients.empty()) {
+                return {};
+            }
+            // Roots are c0 -+ c1 * sqrt(m), m an integer with small square factors removed.
+            const Rational twice_a = Rational(2) * a;
+            const auto [factor, radicand] = split_square_factor(discriminant);
+            const Rational center = -b / twice_a;
+            const Rational spread = (factor / twice_a).abs();
+            const Expr root_term = call("sqrt", {rational_atom(radicand)});
+            const Expr offset = make_mul(rational_atom(spread), root_term);
+            return {ConstraintSolution{RelationOp::Equal,
+                                       make_sub(rational_atom(center), offset)},
+                    ConstraintSolution{RelationOp::Equal,
+                                       make_add(rational_atom(center), offset)}};
+        }
+        const Rational twice_a = Rational(2) * a;
+        roots.push_back((-b - *root_discriminant) / twice_a);
+        roots.push_back((-b + *root_discriminant) / twice_a);
     } else {
         return {};
     }
 
     std::sort(roots.begin(), roots.end());
+    roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
     std::vector<ConstraintSolution> solutions;
-    for (double root : roots) {
-        const double lhs_denominator = evaluate_poly(lhs->denominator, root);
-        const double rhs_denominator = evaluate_poly(rhs->denominator, root);
-        if (std::abs(lhs_denominator) < 1e-8 ||
-            std::abs(rhs_denominator) < 1e-8) {
-            continue;
+    for (const auto& root : roots) {
+        // Evaluating the original expressions rejects roots at which any
+        // division in them is by zero.
+        if (constraint_satisfied_at(constraint, variable, root)) {
+            solutions.push_back(ConstraintSolution{RelationOp::Equal, rational_atom(root)});
         }
-        const auto lhs_value = evaluate_numeric(constraint.lhs, variable, root);
-        const auto rhs_value = evaluate_numeric(constraint.rhs, variable, root);
-        if (!lhs_value.has_value() || !rhs_value.has_value() ||
-            !constraint_holds(RelationOp::Equal, *lhs_value, *rhs_value)) {
-            continue;
-        }
-        if (!solutions.empty()) {
-            double previous = 0.0;
-            if (parse_number(solutions.back().value.op, previous) &&
-                std::abs(previous - root) < 1e-8) {
-                continue;
-            }
-        }
-        solutions.push_back(ConstraintSolution{RelationOp::Equal, numeric_atom(root)});
     }
     return solutions;
 }
 
-bool constraint_holds(RelationOp op, double lhs, double rhs) {
-    const double tolerance = 1e-9 * std::max({1.0, std::abs(lhs), std::abs(rhs)});
-    if (op == RelationOp::Less) {
-        return lhs < rhs - tolerance;
+bool constraint_holds(RelationOp op, const Rational& lhs, const Rational& rhs) {
+    switch (op) {
+    case RelationOp::Less:
+        return lhs < rhs;
+    case RelationOp::LessEqual:
+        return lhs <= rhs;
+    case RelationOp::Greater:
+        return lhs > rhs;
+    case RelationOp::GreaterEqual:
+        return lhs >= rhs;
+    case RelationOp::Equal:
+        break;
     }
-    if (op == RelationOp::LessEqual) {
-        return lhs <= rhs + tolerance;
-    }
-    if (op == RelationOp::Greater) {
-        return lhs > rhs + tolerance;
-    }
-    if (op == RelationOp::GreaterEqual) {
-        return lhs + tolerance >= rhs;
-    }
-    return std::abs(lhs - rhs) <= tolerance;
+    return lhs == rhs;
 }
 
 bool constraint_satisfied_at(const Constraint& constraint,
                              const std::string& variable,
-                             double variable_value) {
-    const auto lhs = evaluate_numeric(constraint.lhs, variable, variable_value);
-    const auto rhs = evaluate_numeric(constraint.rhs, variable, variable_value);
+                             const Rational& variable_value) {
+    const auto lhs = evaluate_exact(constraint.lhs, variable, variable_value);
+    const auto rhs = evaluate_exact(constraint.rhs, variable, variable_value);
     if (!lhs.has_value() || !rhs.has_value()) {
         return false;
     }
@@ -555,46 +566,38 @@ bool constraint_satisfied_at(const Constraint& constraint,
 }
 
 struct LinearExpression {
-    double constant = 0.0;
-    std::map<std::string, double> coefficients;
+    Rational constant;
+    std::map<std::string, Rational> coefficients;
 };
 
 bool has_variable_terms(const LinearExpression& expression) {
-    for (const auto& [_, coefficient_value] : expression.coefficients) {
-        if (std::abs(coefficient_value) >= 1e-12) {
-            return true;
-        }
-    }
-    return false;
+    return !expression.coefficients.empty();
 }
 
 void add_coefficient(LinearExpression& expression,
                      const std::string& variable,
-                     double value) {
-    expression.coefficients[variable] += value;
-    if (std::abs(expression.coefficients[variable]) < 1e-12) {
+                     const Rational& value) {
+    Rational& slot = expression.coefficients[variable];
+    slot = slot + value;
+    if (slot.is_zero()) {
         expression.coefficients.erase(variable);
     }
 }
 
-LinearExpression scale_linear(LinearExpression expression, double factor) {
-    expression.constant *= factor;
-    for (auto& [_, coefficient_value] : expression.coefficients) {
-        coefficient_value *= factor;
+LinearExpression scale_linear(LinearExpression expression, const Rational& factor) {
+    expression.constant = expression.constant * factor;
+    if (factor.is_zero()) {
+        expression.coefficients.clear();
+        return expression;
     }
-    for (auto iter = expression.coefficients.begin();
-         iter != expression.coefficients.end();) {
-        if (std::abs(iter->second) < 1e-12) {
-            iter = expression.coefficients.erase(iter);
-        } else {
-            ++iter;
-        }
+    for (auto& [_, coefficient_value] : expression.coefficients) {
+        coefficient_value = coefficient_value * factor;
     }
     return expression;
 }
 
 LinearExpression add_linear(LinearExpression lhs, const LinearExpression& rhs) {
-    lhs.constant += rhs.constant;
+    lhs.constant = lhs.constant + rhs.constant;
     for (const auto& [variable, coefficient_value] : rhs.coefficients) {
         add_coefficient(lhs, variable, coefficient_value);
     }
@@ -614,13 +617,22 @@ std::optional<LinearExpression> mul_linear(const LinearExpression& lhs,
     return scale_linear(rhs, lhs.constant);
 }
 
+// Constant divisor of a linear expression, or nullopt if it has variable
+// terms or is zero.
+std::optional<Rational> constant_divisor(const LinearExpression& value) {
+    if (has_variable_terms(value) || value.constant.is_zero()) {
+        return std::nullopt;
+    }
+    return value.constant;
+}
+
 std::optional<LinearExpression> linear_from_expr(const Expr& expr) {
     if (expr.is_atom()) {
-        double value = 0.0;
-        if (parse_number(expr.op, value)) {
+        Rational value;
+        if (numeric_value(expr, value)) {
             return LinearExpression{value, {}};
         }
-        return LinearExpression{0.0, {{expr.op, 1.0}}};
+        return LinearExpression{Rational(0), {{expr.op, Rational(1)}}};
     }
 
     if (expr.op == "neg" && expr.args.size() == 1) {
@@ -628,15 +640,18 @@ std::optional<LinearExpression> linear_from_expr(const Expr& expr) {
         if (!value.has_value()) {
             return std::nullopt;
         }
-        return scale_linear(*value, -1.0);
+        return scale_linear(*value, Rational(-1));
     }
     if (expr.op == "inv" && expr.args.size() == 1) {
         auto value = linear_from_expr(expr.args[0]);
-        if (!value.has_value() || has_variable_terms(*value) ||
-            std::abs(value->constant) < 1e-12) {
+        if (!value.has_value()) {
             return std::nullopt;
         }
-        return LinearExpression{1.0 / value->constant, {}};
+        const auto divisor = constant_divisor(*value);
+        if (!divisor.has_value()) {
+            return std::nullopt;
+        }
+        return LinearExpression{Rational(1) / *divisor, {}};
     }
     if (expr.op == "add") {
         LinearExpression result;
@@ -655,10 +670,10 @@ std::optional<LinearExpression> linear_from_expr(const Expr& expr) {
         if (!lhs.has_value() || !rhs.has_value()) {
             return std::nullopt;
         }
-        return add_linear(*lhs, scale_linear(*rhs, -1.0));
+        return add_linear(*lhs, scale_linear(*rhs, Rational(-1)));
     }
     if (expr.op == "mul") {
-        LinearExpression result{1.0, {}};
+        LinearExpression result{Rational(1), {}};
         for (const auto& arg : expr.args) {
             auto value = linear_from_expr(arg);
             if (!value.has_value()) {
@@ -675,27 +690,32 @@ std::optional<LinearExpression> linear_from_expr(const Expr& expr) {
     if (expr.op == "div" && expr.args.size() == 2) {
         auto numerator = linear_from_expr(expr.args[0]);
         auto denominator = linear_from_expr(expr.args[1]);
-        if (!numerator.has_value() || !denominator.has_value() ||
-            has_variable_terms(*denominator) ||
-            std::abs(denominator->constant) < 1e-12) {
+        if (!numerator.has_value() || !denominator.has_value()) {
             return std::nullopt;
         }
-        return scale_linear(*numerator, 1.0 / denominator->constant);
+        const auto divisor = constant_divisor(*denominator);
+        if (!divisor.has_value()) {
+            return std::nullopt;
+        }
+        return scale_linear(*numerator, Rational(1) / *divisor);
     }
     if (expr.op == "par") {
-        double conductance = 0.0;
+        Rational conductance;
         for (const auto& arg : expr.args) {
             auto value = linear_from_expr(arg);
-            if (!value.has_value() || has_variable_terms(*value) ||
-                std::abs(value->constant) < 1e-12) {
+            if (!value.has_value()) {
                 return std::nullopt;
             }
-            conductance += 1.0 / value->constant;
+            const auto divisor = constant_divisor(*value);
+            if (!divisor.has_value()) {
+                return std::nullopt;
+            }
+            conductance = conductance + Rational(1) / *divisor;
         }
-        if (std::abs(conductance) < 1e-12) {
+        if (conductance.is_zero()) {
             return std::nullopt;
         }
-        return LinearExpression{1.0 / conductance, {}};
+        return LinearExpression{Rational(1) / conductance, {}};
     }
     if (expr.op == "vdiv" && expr.args.size() == 3) {
         auto input = linear_from_expr(expr.args[0]);
@@ -705,8 +725,8 @@ std::optional<LinearExpression> linear_from_expr(const Expr& expr) {
             has_variable_terms(*top) || has_variable_terms(*bottom)) {
             return std::nullopt;
         }
-        const double denominator = top->constant + bottom->constant;
-        if (std::abs(denominator) < 1e-12) {
+        const Rational denominator = top->constant + bottom->constant;
+        if (denominator.is_zero()) {
             return std::nullopt;
         }
         return scale_linear(*input, bottom->constant / denominator);
@@ -730,7 +750,7 @@ std::optional<ConstraintSolution> solve_linear_equalities_for(
         if (!lhs.has_value() || !rhs.has_value()) {
             return std::nullopt;
         }
-        auto equation = add_linear(*lhs, scale_linear(*rhs, -1.0));
+        auto equation = add_linear(*lhs, scale_linear(*rhs, Rational(-1)));
         for (const auto& [name, _] : equation.coefficients) {
             if (std::find(variables.begin(), variables.end(), name) ==
                 variables.end()) {
@@ -747,10 +767,10 @@ std::optional<ConstraintSolution> solve_linear_equalities_for(
     std::sort(variables.begin(), variables.end());
 
     const std::size_t column_count = variables.size();
-    std::vector<std::vector<double>> matrix;
+    std::vector<std::vector<Rational>> matrix;
     matrix.reserve(equations.size());
     for (const auto& equation : equations) {
-        std::vector<double> row(column_count + 1, 0.0);
+        std::vector<Rational> row(column_count + 1);
         for (std::size_t i = 0; i < column_count; ++i) {
             const auto found = equation.coefficients.find(variables[i]);
             if (found != equation.coefficients.end()) {
@@ -761,36 +781,31 @@ std::optional<ConstraintSolution> solve_linear_equalities_for(
         matrix.push_back(std::move(row));
     }
 
+    // Exact Gauss-Jordan elimination: any non-zero pivot is as good as another.
     std::size_t rank = 0;
     std::vector<std::size_t> pivot_columns;
     for (std::size_t column = 0; column < column_count && rank < matrix.size();
          ++column) {
         std::size_t pivot = rank;
-        for (std::size_t row = rank + 1; row < matrix.size(); ++row) {
-            if (std::abs(matrix[row][column]) >
-                std::abs(matrix[pivot][column])) {
-                pivot = row;
-            }
+        while (pivot < matrix.size() && matrix[pivot][column].is_zero()) {
+            ++pivot;
         }
-        if (std::abs(matrix[pivot][column]) < 1e-12) {
+        if (pivot == matrix.size()) {
             continue;
         }
         std::swap(matrix[rank], matrix[pivot]);
 
-        const double pivot_value = matrix[rank][column];
+        const Rational pivot_value = matrix[rank][column];
         for (std::size_t col = column; col <= column_count; ++col) {
-            matrix[rank][col] /= pivot_value;
+            matrix[rank][col] = matrix[rank][col] / pivot_value;
         }
         for (std::size_t row = 0; row < matrix.size(); ++row) {
-            if (row == rank) {
+            if (row == rank || matrix[row][column].is_zero()) {
                 continue;
             }
-            const double factor = matrix[row][column];
-            if (std::abs(factor) < 1e-12) {
-                continue;
-            }
+            const Rational factor = matrix[row][column];
             for (std::size_t col = column; col <= column_count; ++col) {
-                matrix[row][col] -= factor * matrix[rank][col];
+                matrix[row][col] = matrix[row][col] - factor * matrix[rank][col];
             }
         }
 
@@ -799,14 +814,10 @@ std::optional<ConstraintSolution> solve_linear_equalities_for(
     }
 
     for (const auto& row : matrix) {
-        bool all_zero = true;
-        for (std::size_t column = 0; column < column_count; ++column) {
-            if (std::abs(row[column]) >= 1e-10) {
-                all_zero = false;
-                break;
-            }
-        }
-        if (all_zero && std::abs(row[column_count]) >= 1e-10) {
+        const bool all_zero = std::all_of(
+            row.begin(), row.begin() + static_cast<std::ptrdiff_t>(column_count),
+            [](const Rational& value) { return value.is_zero(); });
+        if (all_zero && !row[column_count].is_zero()) {
             return std::nullopt;
         }
     }
@@ -821,15 +832,15 @@ std::optional<ConstraintSolution> solve_linear_equalities_for(
     for (std::size_t row = 0; row < pivot_columns.size(); ++row) {
         if (pivot_columns[row] == variable_column) {
             return ConstraintSolution{RelationOp::Equal,
-                                      numeric_atom(matrix[row][column_count])};
+                                      rational_atom(matrix[row][column_count])};
         }
     }
     return std::nullopt;
 }
 
-std::optional<double> solution_numeric_value(const ConstraintSolution& solution,
-                                             const std::string& variable) {
-    return evaluate_numeric(solution.value, variable, 0.0);
+std::optional<Rational> solution_numeric_value(const ConstraintSolution& solution,
+                                               const std::string& variable) {
+    return evaluate_exact(solution.value, variable, Rational(0));
 }
 
 bool is_lower_bound(RelationOp op) {
@@ -846,30 +857,26 @@ bool is_strict_bound(RelationOp op) {
 
 struct NumericBound {
     bool has_value = false;
-    double value = 0.0;
+    Rational value;
     bool strict = false;
 };
 
-void merge_lower_bound(NumericBound& bound, double value, bool strict) {
-    const double tolerance =
-        1e-9 * std::max({1.0, std::abs(bound.value), std::abs(value)});
-    if (!bound.has_value || value > bound.value + tolerance) {
+void merge_lower_bound(NumericBound& bound, const Rational& value, bool strict) {
+    if (!bound.has_value || value > bound.value) {
         bound.has_value = true;
         bound.value = value;
         bound.strict = strict;
-    } else if (std::abs(value - bound.value) <= tolerance) {
+    } else if (value == bound.value) {
         bound.strict = bound.strict || strict;
     }
 }
 
-void merge_upper_bound(NumericBound& bound, double value, bool strict) {
-    const double tolerance =
-        1e-9 * std::max({1.0, std::abs(bound.value), std::abs(value)});
-    if (!bound.has_value || value < bound.value - tolerance) {
+void merge_upper_bound(NumericBound& bound, const Rational& value, bool strict) {
+    if (!bound.has_value || value < bound.value) {
         bound.has_value = true;
         bound.value = value;
         bound.strict = strict;
-    } else if (std::abs(value - bound.value) <= tolerance) {
+    } else if (value == bound.value) {
         bound.strict = bound.strict || strict;
     }
 }
@@ -878,13 +885,10 @@ bool bounds_conflict(const NumericBound& lower, const NumericBound& upper) {
     if (!lower.has_value || !upper.has_value) {
         return false;
     }
-    const double tolerance =
-        1e-9 * std::max({1.0, std::abs(lower.value), std::abs(upper.value)});
-    if (lower.value > upper.value + tolerance) {
+    if (lower.value > upper.value) {
         return true;
     }
-    return std::abs(lower.value - upper.value) <= tolerance &&
-           (lower.strict || upper.strict);
+    return lower.value == upper.value && (lower.strict || upper.strict);
 }
 
 RelationOp bound_op(bool lower_values_hold, bool strict) {
@@ -901,24 +905,22 @@ std::optional<RelationOp> infer_bound_op(const Constraint& constraint,
         return std::nullopt;
     }
 
-    const auto maybe_boundary = evaluate_numeric(boundary, variable, 0.0);
+    const auto maybe_boundary = evaluate_exact(boundary, variable, Rational(0));
     if (!maybe_boundary.has_value()) {
         return std::nullopt;
     }
-    const double value = *maybe_boundary;
+    const Rational value = *maybe_boundary;
+    const Rational minimum_delta(BigInt(1), BigInt(1000));
 
-    for (double scale : {1e-3, 1e-2, 1e-1, 1.0}) {
-        const double delta = std::max(1e-3, std::abs(value) * scale);
-        const double lower_value = value - delta;
-        const double upper_value = value + delta;
-        const auto lower_lhs =
-            evaluate_numeric(constraint.lhs, variable, lower_value);
-        const auto lower_rhs =
-            evaluate_numeric(constraint.rhs, variable, lower_value);
-        const auto upper_lhs =
-            evaluate_numeric(constraint.lhs, variable, upper_value);
-        const auto upper_rhs =
-            evaluate_numeric(constraint.rhs, variable, upper_value);
+    for (const long long scale_denominator : {1000LL, 100LL, 10LL, 1LL}) {
+        const Rational scaled = value.abs() / Rational(scale_denominator);
+        const Rational delta = std::max(minimum_delta, scaled);
+        const Rational lower_value = value - delta;
+        const Rational upper_value = value + delta;
+        const auto lower_lhs = evaluate_exact(constraint.lhs, variable, lower_value);
+        const auto lower_rhs = evaluate_exact(constraint.rhs, variable, lower_value);
+        const auto upper_lhs = evaluate_exact(constraint.lhs, variable, upper_value);
+        const auto upper_rhs = evaluate_exact(constraint.rhs, variable, upper_value);
         if (!lower_lhs.has_value() || !lower_rhs.has_value() ||
             !upper_lhs.has_value() || !upper_rhs.has_value()) {
             continue;
@@ -929,9 +931,7 @@ std::optional<RelationOp> infer_bound_op(const Constraint& constraint,
         const bool upper_holds =
             constraint_holds(constraint.op, *upper_lhs, *upper_rhs);
         if (lower_holds != upper_holds) {
-            const bool strict = constraint.op == RelationOp::Less ||
-                                constraint.op == RelationOp::Greater;
-            return bound_op(lower_holds, strict);
+            return bound_op(lower_holds, is_strict_bound(constraint.op));
         }
     }
 
@@ -1073,7 +1073,7 @@ std::vector<ConstraintSolution> solve_constraint_for(const Constraint& constrain
                                                      const std::string& variable) {
     auto boundary = isolate(constraint.lhs, constraint.rhs, variable);
     if (!boundary.has_value()) {
-        return solve_numeric_equality_roots(constraint, variable);
+        return solve_polynomial_equality_roots(constraint, variable);
     }
     boundary = simplify_expr(*boundary);
 
@@ -1112,7 +1112,7 @@ std::vector<ConstraintSolution> solve_constraints_for(
             active_constraints.push_back(constraint);
             continue;
         }
-        if (!constraint_satisfied_at(constraint, variable, 0.0)) {
+        if (!constraint_satisfied_at(constraint, variable, Rational(0))) {
             return {};
         }
     }
@@ -1161,14 +1161,14 @@ std::vector<ConstraintSolution> solve_constraints_for(
             bool duplicate = false;
             for (const auto& solution : solutions) {
                 const auto existing = solution_numeric_value(solution, variable);
-                if (existing.has_value() && std::abs(*existing - *value) < 1e-8) {
+                if (existing.has_value() && *existing == *value) {
                     duplicate = true;
                     break;
                 }
             }
             if (!duplicate) {
                 solutions.push_back(
-                    ConstraintSolution{RelationOp::Equal, numeric_atom(*value)});
+                    ConstraintSolution{RelationOp::Equal, rational_atom(*value)});
             }
         }
         return solutions;
@@ -1198,11 +1198,9 @@ std::vector<ConstraintSolution> solve_constraints_for(
 
     std::vector<ConstraintSolution> solutions = std::move(symbolic_bounds);
     if (lower.has_value && upper.has_value) {
-        const double tolerance =
-            1e-9 * std::max({1.0, std::abs(lower.value), std::abs(upper.value)});
-        if (std::abs(lower.value - upper.value) <= tolerance) {
+        if (lower.value == upper.value) {
             solutions.push_back(
-                ConstraintSolution{RelationOp::Equal, numeric_atom(lower.value)});
+                ConstraintSolution{RelationOp::Equal, rational_atom(lower.value)});
             return solutions;
         }
     }
@@ -1210,12 +1208,12 @@ std::vector<ConstraintSolution> solve_constraints_for(
         solutions.push_back(
             ConstraintSolution{lower.strict ? RelationOp::Greater
                                             : RelationOp::GreaterEqual,
-                               numeric_atom(lower.value)});
+                               rational_atom(lower.value)});
     }
     if (upper.has_value) {
         solutions.push_back(
             ConstraintSolution{upper.strict ? RelationOp::Less : RelationOp::LessEqual,
-                               numeric_atom(upper.value)});
+                               rational_atom(upper.value)});
     }
     return solutions;
 }
