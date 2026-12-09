@@ -272,6 +272,31 @@ void test_duplicate_component_names() {
     assert(netlist_error("R1 a 0 1\nR10 a 0 1\nR2 a 0 1\n").empty());
 }
 
+std::string operating_point_error(const std::string& netlist) {
+    try {
+        analog::solve_operating_point(analog::parse_netlist(netlist));
+    } catch (const std::runtime_error& error) {
+        return error.what();
+    }
+    return "";
+}
+
+bool mentions(const std::string& text, const std::string& part) {
+    return text.find(part) != std::string::npos;
+}
+
+// A singular MNA system names an unknown it cannot determine.
+void test_singular_diagnostics() {
+    // Two ideal voltage sources in parallel: the split of current is unknown.
+    assert(mentions(operating_point_error("V1 a 0 10\nV2 a 0 5\n"), "cannot determine I(V2)"));
+    // A node driven only by a current source has no DC path to ground.
+    assert(mentions(operating_point_error("I1 a 0 1\n"), "cannot determine V(a)"));
+    // A floating island of resistors.
+    assert(mentions(operating_point_error("V1 a 0 1\nR1 a 0 1\nR2 b c 1\n"),
+                    "cannot determine V(c)"));
+    assert(operating_point_error("V1 a 0 1\nR1 a b 1\nR2 b 0 1\n").empty());
+}
+
 } // namespace
 
 int main() {
@@ -986,6 +1011,7 @@ int main() {
     test_degenerate_equations();
     test_spice_suffixes();
     test_duplicate_component_names();
+    test_singular_diagnostics();
 
     return 0;
 }

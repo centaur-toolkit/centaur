@@ -116,7 +116,10 @@ const Component& find_component(const Circuit& circuit, const std::string& name)
     throw std::runtime_error("control component not found: " + name);
 }
 
-std::vector<Expr> solve_linear(Matrix a, std::vector<Expr> z) {
+// unknown_names[i] describes unknown i, for error messages.
+std::vector<Expr> solve_linear(Matrix a,
+                               std::vector<Expr> z,
+                               const std::vector<std::string>& unknown_names) {
     const int n = static_cast<int>(a.size());
     if (n == 0) {
         return {};
@@ -131,7 +134,11 @@ std::vector<Expr> solve_linear(Matrix a, std::vector<Expr> z) {
             }
         }
         if (pivot < 0) {
-            throw std::runtime_error("singular MNA matrix; check grounding and source topology");
+            throw std::runtime_error(
+                "singular MNA matrix: cannot determine " +
+                unknown_names[static_cast<std::size_t>(col)] +
+                "; check that every node has a DC path to ground and that no loop "
+                "or cut set consists only of sources");
         }
         if (pivot != col) {
             std::swap(a[pivot], a[col]);
@@ -321,7 +328,19 @@ MnaSolution solve_mna(const Circuit& circuit,
         stamp_voltage_source(p, n, *test_branch, atom("1"));
     }
 
-    const auto solution = solve_linear(std::move(a), std::move(z));
+    std::vector<std::string> unknown_names;
+    unknown_names.reserve(static_cast<std::size_t>(dimension));
+    for (const auto& node : node_names) {
+        unknown_names.push_back("V(" + node + ")");
+    }
+    for (const Component* source : voltage_sources) {
+        unknown_names.push_back("I(" + source->name + ")");
+    }
+    if (test_voltage_count != 0) {
+        unknown_names.push_back("the test-source current");
+    }
+
+    const auto solution = solve_linear(std::move(a), std::move(z), unknown_names);
 
     MnaSolution result;
     result.voltages["0"] = atom("0");
