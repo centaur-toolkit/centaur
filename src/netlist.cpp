@@ -4,6 +4,7 @@
 
 #include <cctype>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -54,6 +55,88 @@ ComponentType type_from_name(const std::string& name) {
     }
 }
 
+// SPICE scale suffixes (case-insensitive). As in SPICE, "M" is milli and "F"
+// is femto; mega is "MEG".
+std::optional<Rational> spice_scale(const std::string& letters) {
+    std::string lower;
+    for (char ch : letters) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    const auto power = [](int exponent) {
+        return exponent >= 0
+                   ? Rational(BigInt::pow10(static_cast<unsigned>(exponent)), BigInt(1))
+                   : Rational(BigInt(1), BigInt::pow10(static_cast<unsigned>(-exponent)));
+    };
+    if (lower.rfind("meg", 0) == 0) {
+        return power(6);
+    }
+    if (lower.rfind("mil", 0) == 0) {
+        return Rational(BigInt(254), BigInt(10000000)); // 25.4e-6
+    }
+    switch (lower.empty() ? '\0' : lower.front()) {
+    case 't':
+        return power(12);
+    case 'g':
+        return power(9);
+    case 'k':
+        return power(3);
+    case 'm':
+        return power(-3);
+    case 'u':
+        return power(-6);
+    case 'n':
+        return power(-9);
+    case 'p':
+        return power(-12);
+    case 'f':
+        return power(-15);
+    default:
+        // Other trailing letters are unit names, which SPICE ignores (5V).
+        return Rational(1);
+    }
+}
+
+// Value of a SPICE-style literal such as 10k, 4.7uF or 1meg: a plain number
+// followed by letters. Returns nullopt for anything else.
+std::optional<Rational> spice_number(const std::string& text) {
+    std::size_t letters = text.size();
+    while (letters > 0 && std::isalpha(static_cast<unsigned char>(text[letters - 1]))) {
+        --letters;
+    }
+    if (letters == text.size() || letters == 0) {
+        return std::nullopt;
+    }
+    Rational mantissa;
+    if (!Rational::parse(text.substr(0, letters), mantissa)) {
+        return std::nullopt;
+    }
+    return mantissa * *spice_scale(text.substr(letters));
+}
+
+bool is_observable(const std::string& op) {
+    return op == "current" || op == "voltage" || op == "power" || op == "rth";
+}
+
+// Rewrites SPICE-style numeric atoms to exact numbers, leaving the node and
+// component names inside observables untouched.
+Expr apply_spice_suffixes(const Expr& expr) {
+    if (expr.is_atom()) {
+        if (const auto value = spice_number(expr.op)) {
+            return rational_atom(*value);
+        }
+        return expr;
+    }
+    if (is_observable(expr.op)) {
+        return expr;
+    }
+    std::vector<Expr> args;
+    args.reserve(expr.args.size());
+    for (const auto& arg : expr.args) {
+        args.push_back(apply_spice_suffixes(arg));
+    }
+    return call(expr.op, std::move(args));
+}
+
 } // namespace
 
 Circuit parse_netlist(const std::string& text) {
@@ -88,7 +171,7 @@ Circuit parse_netlist(const std::string& text) {
                         "line " + std::to_string(line_number) +
                         ": missing constraint expression");
                 }
-                circuit.constraints.push_back(parse_expr(constraint_text));
+                circuit.constraints.push_back(apply_spice_suffixes(parse_expr(constraint_text)));
                 continue;
             }
             throw std::runtime_error("line " + std::to_string(line_number) +
@@ -131,7 +214,7 @@ Circuit parse_netlist(const std::string& text) {
             control_positive,
             control_negative,
             control_component,
-            parse_expr(value_text),
+            apply_spice_suffixes(parse_expr(value_text)),
         });
     }
 

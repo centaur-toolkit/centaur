@@ -187,7 +187,12 @@ I(Fdep from v1 to 0) = 0.5 * I(R16)
 ```
 
 Values may be numeric atoms such as `10`, or symbolic atoms such as `R1`,
-`Vin`, and `gm`.
+`Vin`, and `gm`. Component values and `.constraint` expressions accept SPICE
+scale suffixes, case-insensitive: `T` (1e12), `G` (1e9), `MEG` (1e6), `K`
+(1e3), `M` (1e-3), `MIL` (25.4e-6), `U` (1e-6), `N` (1e-9), `P` (1e-12) and
+`F` (1e-15). As in SPICE, `M` is milli and `F` is femto, and trailing unit
+letters are ignored, so `10kohm`, `4.7uF` and `5V` read as 10000, 4.7e-6
+and 5.
 
 Ground may be written as `0`, `gnd`, or `GND`.
 

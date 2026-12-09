@@ -216,6 +216,44 @@ void test_degenerate_equations() {
                .kind == analog::SolutionKind::NoSolution);
 }
 
+std::string component_value(const std::string& netlist_line) {
+    return analog::to_result_string(
+        analog::parse_netlist(netlist_line + "\n").components.at(0).value);
+}
+
+// Netlist values accept SPICE scale suffixes with SPICE semantics.
+void test_spice_suffixes() {
+    assert(component_value("R1 a 0 10k") == "10000");
+    assert(component_value("R1 a 0 10K") == "10000");
+    assert(component_value("R1 a 0 4.7kohm") == "4700");
+    assert(component_value("R1 a 0 1meg") == "1000000");
+    assert(component_value("R1 a 0 2.2MEG") == "2200000");
+    assert(component_value("R1 a 0 1M") == "0.001"); // M is milli in SPICE
+    assert(component_value("I1 a 0 1mA") == "0.001");
+    assert(component_value("V1 a 0 5V") == "5");
+    assert(component_value("R1 a 0 1T") == "1000000000000");
+    assert(component_value("R1 a 0 3G") == "3000000000");
+    assert(component_value("R1 a 0 4.7u") == "0.0000047");
+    assert(component_value("R1 a 0 10n") == "1e-8");
+    assert(component_value("R1 a 0 1p") == "1e-12");
+    assert(component_value("R1 a 0 1F") == "1e-15"); // F is femto in SPICE
+    assert(component_value("R1 a 0 1mil") == "0.0000254");
+    assert(component_value("R1 a 0 1e3k") == "1000000");
+    // Symbols and expressions still work, with suffixes inside expressions.
+    assert(component_value("R1 a 0 Rload") == "Rload");
+    assert(component_value("R1 a 0 (add R 10k)") == "(add 10000 R)");
+
+    const auto circuit = analog::parse_netlist(
+        "V1 in 0 10\nR1 in out 10k\nR2 out 0 10k\n"
+        ".constraint (le (current R1) 2m)\n");
+    assert(node_voltage_string("V1 in 0 10\nR1 in out 10k\nR2 out 0 10k\n", "out") == "5");
+    assert(analog::to_string(circuit.constraints.at(0)) == "(le (current R1) 0.002)");
+    // Names inside observables are not numbers, even if they look like one.
+    const auto named = analog::parse_netlist(
+        "V1 2a 0 5\nR1 2a 0 1k\n.constraint (eq (voltage 2a 0) Vx)\n");
+    assert(analog::to_string(named.constraints.at(0)) == "(eq (voltage 2a 0) Vx)");
+}
+
 } // namespace
 
 int main() {
@@ -928,6 +966,7 @@ int main() {
     test_exact_solver();
     test_inequalities();
     test_degenerate_equations();
+    test_spice_suffixes();
 
     return 0;
 }
