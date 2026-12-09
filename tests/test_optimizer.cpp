@@ -196,6 +196,26 @@ void test_inequalities() {
     assert(solution_strings({"(gt R 2)", "(lt R 2)"}, "R").empty());
 }
 
+// Equations without a solution, or satisfied by every value, are reported as
+// such instead of as a bogus expression.
+void test_degenerate_equations() {
+    assert(solution_kind("(eq (add R 1) (add R 2))", "R") == "none");
+    assert(solution_kind("(eq (add R 1) (add R 1))", "R") == "all");
+    assert(solution_kind("(eq (div 1 R) 0)", "R") == "none");
+    assert(solution_kind("(eq (mul R R) -4)", "R") == "none");
+    // R*R/R = 0 reduces to R = 0, where the original divides by zero.
+    assert(solution_kind("(eq (div (mul R R) R) 0)", "R") == "none");
+    // Isolation that cannot eliminate the variable is not a solution.
+    assert(solution_kind("(eq (add R a) (add R b))", "R") == "unsupported");
+    assert(solution_strings({"(eq (div Vin R) 2)"}, "R") == Strings{"(div Vin 2)"});
+    // Constraints that do not mention the variable either hold or do not.
+    assert(analog::solve_constraint_set(
+               {analog::parse_constraint(analog::parse_expr("(eq 1 2)")),
+                analog::parse_constraint(analog::parse_expr("(gt R 0)"))},
+               "R")
+               .kind == analog::SolutionKind::NoSolution);
+}
+
 } // namespace
 
 int main() {
@@ -907,6 +927,7 @@ int main() {
     test_numeric_scale();
     test_exact_solver();
     test_inequalities();
+    test_degenerate_equations();
 
     return 0;
 }

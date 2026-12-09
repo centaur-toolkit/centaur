@@ -88,6 +88,24 @@ add_test(
 )
 set_tests_properties(cli_inequality_any_value PROPERTIES PASS_REGULAR_EXPRESSION "^R: any value[\r\n]*$")
 
+add_test(
+    NAME cli_equation_no_solution
+    COMMAND centaur --solve-for R "(eq (add R 1) (add R 2))"
+)
+set_tests_properties(cli_equation_no_solution PROPERTIES PASS_REGULAR_EXPRESSION "^R: no solution[\r\n]*$")
+
+add_test(
+    NAME cli_equation_identity
+    COMMAND centaur --solve-for R "(eq (add R 1) (add R 1))"
+)
+set_tests_properties(cli_equation_identity PROPERTIES PASS_REGULAR_EXPRESSION "^R: any value[\r\n]*$")
+
+add_test(
+    NAME cli_equation_division_by_zero
+    COMMAND centaur --solve-for R "(eq (div 1 R) 0)"
+)
+set_tests_properties(cli_equation_division_by_zero PROPERTIES PASS_REGULAR_EXPRESSION "^R: no solution[\r\n]*$")
+
 add_executable(centaur_chapter4_tests tests/test_chapter4.cpp)
 target_link_libraries(centaur_chapter4_tests PRIVATE centaur_core)
 

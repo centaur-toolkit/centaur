@@ -1274,13 +1274,6 @@ std::optional<Expr> isolate(Expr lhs, Expr rhs, const std::string& variable) {
 
 namespace {
 
-SolutionSet solved_or_unsupported(std::vector<ConstraintSolution> terms) {
-    if (terms.empty()) {
-        return SolutionSet{SolutionKind::Unsupported, {}};
-    }
-    return SolutionSet{SolutionKind::Solved, std::move(terms)};
-}
-
 SolutionSet solve_single_constraint(const Constraint& constraint,
                                     const std::string& variable) {
     if (constraint.op != RelationOp::Equal) {
@@ -1291,12 +1284,39 @@ SolutionSet solve_single_constraint(const Constraint& constraint,
         return solution_set_from_spans(*spans);
     }
 
+    // Equations in the variable alone: classify through lhs - rhs = N / D.
+    const auto lhs = rational_from_expr(constraint.lhs, variable);
+    const auto rhs = rational_from_expr(constraint.rhs, variable);
+    if (lhs.has_value() && rhs.has_value()) {
+        const Polynomial numerator = sub_rational(*lhs, *rhs).numerator;
+        if (numerator.coefficients.empty()) {
+            return SolutionSet{SolutionKind::AllValues, {}};
+        }
+        if (degree(numerator) == 0) {
+            return SolutionSet{SolutionKind::NoSolution, {}};
+        }
+        if (degree(numerator) > 2) {
+            return SolutionSet{SolutionKind::Unsupported, {}};
+        }
+        auto roots = solve_polynomial_equality_roots(constraint, variable);
+        if (roots.empty()) {
+            return SolutionSet{SolutionKind::NoSolution, {}};
+        }
+        return SolutionSet{SolutionKind::Solved, std::move(roots)};
+    }
+
+    // Equations with other symbols: isolate the variable symbolically.
     auto boundary = isolate(constraint.lhs, constraint.rhs, variable);
     if (!boundary.has_value()) {
-        return solved_or_unsupported(solve_polynomial_equality_roots(constraint, variable));
+        return SolutionSet{SolutionKind::Unsupported, {}};
+    }
+    Expr value = simplify_expr(*boundary);
+    if (contains_variable(value, variable)) {
+        // Isolation moved the variable without eliminating it.
+        return SolutionSet{SolutionKind::Unsupported, {}};
     }
     return SolutionSet{SolutionKind::Solved,
-                       {ConstraintSolution{RelationOp::Equal, simplify_expr(*boundary)}}};
+                       {ConstraintSolution{RelationOp::Equal, std::move(value)}}};
 }
 
 } // namespace
