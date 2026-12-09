@@ -250,6 +250,54 @@ and 5.
 
 Ground may be written as `0`, `gnd`, or `GND`.
 
+## Dimensions
+
+Every symbol in a netlist has a physical dimension, inferred from how it is
+used. A component's role fixes its value: a resistor's is a resistance, a
+source's a voltage or a current, an `E` or `F` gain a plain number and a `G`
+gain a conductance. Sums and comparisons force both sides to agree, and
+products combine. A netlist whose uses cannot all hold is rejected:
+
+```text
+V1 in 0 Vin
+R1 in out R1
+R2 out 0 Vin
+```
+
+```text
+error: dimension mismatch in the value of R2 (line 3): it must be a resistance, but Vin is a voltage
+  Vin is a voltage (the value of V1 (line 1))
+```
+
+`--types` lists what was inferred:
+
+```sh
+./build/centaur --types examples/voltage_divider.cir
+```
+
+```text
+R1: resistance (ohm)
+R2: resistance (ohm)
+Vin: voltage (V)
+```
+
+A symbol that appears only in constraints, or only multiplied by numbers,
+is not pinned down by its uses. Declare it:
+
+```text
+.type Vload voltage
+.type I1 I2 I3 current
+```
+
+The names are `voltage`, `current`, `resistance`, `conductance`, `power`,
+`gain`, `time`, `frequency`, `capacitance`, `inductance`, `charge` and
+`energy`.
+
+Numbers carry unwritten units: in `(mul 0.4 R1)` the 0.4 may well be amperes.
+The check therefore never rejects something a number's unit could explain,
+and it only reports a dimension as known when the uses prove it. Add
+`--no-dimension-check` to skip the check.
+
 ## Commands
 
 Solve an operating point:
@@ -573,7 +621,8 @@ Near-term work:
 - add more source-control forms, including current-controlled voltage sources
 - generalize constraints to multiple variables with a solver backend and
   verified observable lowering
-- add typed symbols and dimensions
+- use symbol dimensions beyond checking: units in results, and idiom
+  recognition that knows a voltage from a resistance
 - extend the frontend toward impedance-domain `Z` circuits
 - integrate `c-spice` as an optional parser/simulation frontend
 - grow the textbook regression suite into a rule-discovery harness

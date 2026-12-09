@@ -177,6 +177,32 @@ Circuit parse_netlist(const std::string& text) {
                 circuit.constraints.push_back(apply_spice_suffixes(parse_expr(constraint_text)));
                 continue;
             }
+            if (directive == ".type") {
+                // .type <symbol> [<symbol> ...] <dimension>
+                std::vector<std::string> words;
+                std::string word;
+                while (fields >> word) {
+                    words.push_back(word);
+                }
+                if (words.size() < 2) {
+                    throw std::runtime_error(
+                        "line " + std::to_string(line_number) +
+                        ": expected '.type <symbol> [<symbol> ...] <dimension>'");
+                }
+                const auto dimension = parse_dimension(words.back());
+                if (!dimension.has_value()) {
+                    throw std::runtime_error(
+                        "line " + std::to_string(line_number) + ": unknown dimension '" +
+                        words.back() +
+                        "'; use voltage, current, resistance, conductance, power, gain, "
+                        "time, frequency, capacitance, inductance, charge or energy");
+                }
+                for (std::size_t i = 0; i + 1 < words.size(); ++i) {
+                    circuit.declarations.push_back(
+                        TypeDeclaration{words[i], *dimension, line_number});
+                }
+                continue;
+            }
             throw std::runtime_error("line " + std::to_string(line_number) +
                                      ": unknown directive: " + directive);
         }
@@ -230,6 +256,7 @@ Circuit parse_netlist(const std::string& text) {
             control_negative,
             control_component,
             apply_spice_suffixes(parse_expr(value_text)),
+            line_number,
         });
     }
 
@@ -261,10 +288,54 @@ std::string circuit_to_netlist(const Circuit& circuit) {
         }
         out << to_string(component.value) << '\n';
     }
+    for (const auto& declaration : circuit.declarations) {
+        out << ".type " << declaration.symbol << ' ' << to_string(declaration.dimension)
+            << '\n';
+    }
     for (const auto& constraint : circuit.constraints) {
         out << ".constraint " << to_string(constraint) << '\n';
     }
     return out.str();
+}
+
+Dimension value_dimension(ComponentType type) {
+    switch (type) {
+    case ComponentType::Resistor:
+        return dimensions::resistance();
+    case ComponentType::VoltageSource:
+        return dimensions::voltage();
+    case ComponentType::CurrentSource:
+        return dimensions::current();
+    case ComponentType::VoltageControlledCurrentSource:
+        return dimensions::conductance(); // amperes per volt
+    case ComponentType::VoltageControlledVoltageSource:
+    case ComponentType::CurrentControlledCurrentSource:
+        break;
+    }
+    return dimensions::dimensionless(); // a gain
+}
+
+DimensionAnalysis analyze_dimensions(const Circuit& circuit,
+                                     const std::vector<Expr>& extra_constraints) {
+    DimensionAnalysis analysis;
+    const auto at_line = [](int line) {
+        return line > 0 ? " (line " + std::to_string(line) + ")" : std::string();
+    };
+    for (const auto& declaration : circuit.declarations) {
+        analysis.declare(declaration.symbol, declaration.dimension,
+                         "the .type declaration" + at_line(declaration.line));
+    }
+    for (const auto& component : circuit.components) {
+        analysis.require(component.value, value_dimension(component.type),
+                         "the value of " + component.name + at_line(component.line));
+    }
+    for (const auto& constraint : circuit.constraints) {
+        analysis.check(constraint, "a .constraint");
+    }
+    for (const auto& constraint : extra_constraints) {
+        analysis.check(constraint, "a constraint");
+    }
+    return analysis;
 }
 
 } // namespace analog

@@ -108,14 +108,15 @@ std::string exponent_form(const Dimension& dimension,
     return text;
 }
 
-// "a resistance", "an inductance", "dimensionless", "of dimension voltage^2".
+// "a resistance", "an inductance", "dimensionless", or
+// "a quantity of dimension voltage^2" for one without a name.
 std::string with_article(const Dimension& dimension) {
     const std::string name = to_string(dimension);
     if (dimension.is_dimensionless()) {
         return name;
     }
     if (name.find('^') != std::string::npos || name.find(' ') != std::string::npos) {
-        return "of dimension " + name;
+        return "a quantity of dimension " + name;
     }
     const bool vowel = std::string("aeiou").find(name.front()) != std::string::npos;
     return (vowel ? "an " : "a ") + name;
@@ -484,20 +485,24 @@ DimensionAnalysis DimensionAnalysis::with_literal_defaults() const {
     return copy;
 }
 
-std::optional<Dimension> DimensionAnalysis::dimension_of(const std::string& symbol) const {
+std::optional<Dimension> DimensionAnalysis::dimension_of(const std::string& symbol,
+                                                        Numbers numbers) const {
     if (std::find(symbols_.begin(), symbols_.end(), symbol) == symbols_.end()) {
         return std::nullopt;
     }
     Form form;
     form.terms[symbol] = Rational(1);
-    return with_literal_defaults().determined(form);
+    return numbers == Numbers::Plain ? with_literal_defaults().determined(form)
+                                     : determined(form);
 }
 
-std::optional<Dimension> DimensionAnalysis::dimension_of(const Expr& expr) const {
-    DimensionAnalysis copy = with_literal_defaults();
+std::optional<Dimension> DimensionAnalysis::dimension_of(const Expr& expr,
+                                                        Numbers numbers) const {
+    DimensionAnalysis copy = *this;
     try {
         const Form form = copy.infer(expr, "expression");
-        return copy.with_literal_defaults().determined(form);
+        return numbers == Numbers::Plain ? copy.with_literal_defaults().determined(form)
+                                         : copy.determined(form);
     } catch (const DimensionError&) {
         return std::nullopt;
     }

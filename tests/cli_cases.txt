@@ -914,3 +914,52 @@ test exercise_3_90_netlist_current
   expect V mid 0: 120
   expect I R30: 4
   expect I R60: 2
+
+# Dimensions: inferred from component roles and .type, and checked.
+
+test types_listing
+  run --types tests/fixtures/typed_symbols.cir
+  output R1: resistance (ohm)
+  output Rs: undetermined (resistance if the numbers scaling it are plain); declare it with .type
+  output Vin: voltage (V)
+  output Vload: voltage (V)
+  output a: undetermined; declare it with .type
+  output b: undetermined; declare it with .type
+  output gm: conductance (S)
+  output k: dimensionless
+
+test types_declared_currents
+  run --types examples/exercise_3_65.cir
+  expect I1: current (A)
+  expect I2: current (A)
+
+test dimension_mismatch_rejected
+  run --solve tests/fixtures/dimension_mismatch.cir --voltage out 0
+  output error: dimension mismatch in the value of R2 (line 4): it must be a resistance, but Vin is a voltage
+  output   Vin is a voltage (the value of V1 (line 2))
+  fails
+
+test dimension_mismatch_rejected_by_thevenin
+  run --thevenin tests/fixtures/dimension_mismatch.cir out 0
+  contains dimension mismatch in the value of R2 (line 4)
+  fails
+
+test dimension_check_can_be_skipped
+  run --no-dimension-check --solve tests/fixtures/dimension_mismatch.cir --voltage out 0
+  output V out 0: (div (mul Vin Vin) (add R1 Vin))
+
+test dimension_mismatch_in_given_constraint
+  run --solve-constraint examples/exercise_3_57.cir R '(le (voltage charger 0) R)'
+  output error: dimension mismatch in a constraint: (le (voltage charger 0) R) combines a voltage with a resistance
+  output   R is a resistance (the value of Rlimit (line 4))
+  fails
+
+test dimension_mismatch_against_rth
+  run --solve-rth-for examples/exercise_3_35.cir a 0 R '(eq Rth (current R))'
+  contains (eq Rth (current R)) combines a resistance with a current
+  fails
+
+test dimension_mismatch_in_expression_constraint
+  run --solve-for R '(eq (add (current R1) (voltage a b)) R)'
+  contains (add (current R1) (voltage a b)) combines a current with a voltage
+  fails

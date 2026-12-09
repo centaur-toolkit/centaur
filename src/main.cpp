@@ -27,6 +27,62 @@ std::string show(const analog::Expr& expr) {
     return analog::format_result(expr, output_format);
 }
 
+// Cleared by --no-dimension-check.
+bool dimension_check = true;
+
+// Reads a netlist and, unless disabled, rejects one whose symbols are used
+// with inconsistent physical dimensions.
+analog::Circuit load_circuit(const std::string& path) {
+    analog::Circuit circuit = analog::parse_netlist_file(path);
+    if (dimension_check) {
+        analog::analyze_dimensions(circuit);
+    }
+    return circuit;
+}
+
+// Checks constraints given on the command line against the netlist's
+// symbols. With `has_rth` the constraint may refer to the Thevenin resistance
+// as Rth.
+void check_constraint_dimensions(const analog::Circuit& circuit,
+                                 const std::vector<analog::Expr>& constraints,
+                                 bool has_rth = false) {
+    if (!dimension_check) {
+        return;
+    }
+    analog::DimensionAnalysis analysis = analog::analyze_dimensions(circuit);
+    if (has_rth) {
+        analysis.declare("Rth", analog::dimensions::resistance(),
+                         "the Thevenin resistance");
+    }
+    for (const auto& constraint : constraints) {
+        analysis.check(constraint, "a constraint");
+    }
+}
+
+// Prints each symbol of the netlist with its dimension and unit.
+void print_types(const analog::Circuit& circuit) {
+    using Numbers = analog::DimensionAnalysis::Numbers;
+    const analog::DimensionAnalysis analysis = analog::analyze_dimensions(circuit);
+    for (const auto& symbol : analysis.symbols()) {
+        std::cout << symbol << ": ";
+        if (const auto proved = analysis.dimension_of(symbol)) {
+            const std::string unit = analog::unit_symbol(*proved);
+            std::cout << analog::to_string(*proved)
+                      << (unit.empty() ? "" : " (" + unit + ")") << '\n';
+        } else {
+            // Known at best up to the unwritten units of the numbers around
+            // it; worth saying only when that points at a real dimension.
+            const auto assumed = analysis.dimension_of(symbol, Numbers::Plain);
+            std::cout << "undetermined";
+            if (assumed.has_value() && !assumed->is_dimensionless()) {
+                std::cout << " (" << analog::to_string(*assumed)
+                          << " if the numbers scaling it are plain)";
+            }
+            std::cout << "; declare it with .type\n";
+        }
+    }
+}
+
 void usage(const char* program) {
     std::cerr
         << "Usage:\n"
@@ -44,6 +100,10 @@ void usage(const char* program) {
         << "  " << program
         << " [--iters N] --solve-rth-for <netlist.cir> <node+> <node-> <var> "
         << "'(eq|lt|le|gt|ge Rth target-rth)'\n\n"
+        << "  " << program << " --types <netlist.cir>\n\n"
+        << "Netlists are checked for consistent physical dimensions; --types lists\n"
+        << "what was inferred for each symbol and --no-dimension-check skips the\n"
+        << "check.\n\n"
         << "Results are exact by default (2/3, (sqrt 2)); add --digits N to show\n"
         << "numeric values as decimals rounded to N significant digits.\n\n"
         << "Examples:\n"
@@ -728,6 +788,8 @@ int main(int argc, char** argv) {
                 iterations = std::stoi(args[++i]);
             } else if (args[i] == "--explain") {
                 explain = true;
+            } else if (args[i] == "--no-dimension-check") {
+                dimension_check = false;
             } else if (args[i] == "--digits") {
                 if (i + 1 >= args.size()) {
                     throw std::runtime_error("--digits requires a value");
@@ -749,14 +811,26 @@ int main(int argc, char** argv) {
 
         const auto rules = analog::analog_rules();
 
+        if (filtered[0] == "--types") {
+            if (filtered.size() != 2) {
+                usage(argv[0]);
+                return 2;
+            }
+            print_types(analog::parse_netlist_file(filtered[1]));
+            return 0;
+        }
+
         if (filtered[0] == "--solve-for") {
             if (filtered.size() != 3) {
                 usage(argv[0]);
                 return 2;
             }
 
-            const auto constraint =
-                analog::parse_constraint(analog::parse_expr(filtered[2]));
+            const auto constraint_expr = analog::parse_expr(filtered[2]);
+            if (dimension_check) {
+                analog::DimensionAnalysis().check(constraint_expr, "the constraint");
+            }
+            const auto constraint = analog::parse_constraint(constraint_expr);
             solve_and_print_constraint(constraint, filtered[1], rules, iterations,
                                        explain);
             return 0;
@@ -768,7 +842,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
 
-            const auto circuit = analog::parse_netlist_file(filtered[1]);
+            const auto circuit = load_circuit(filtered[1]);
             const auto queries = parse_solve_queries(filtered, 2);
             analog::Circuit analysis_circuit = circuit;
             if (!queries.ordered.empty()) {
@@ -791,17 +865,19 @@ int main(int argc, char** argv) {
                 return 2;
             }
 
-            const auto circuit = analog::parse_netlist_file(filtered[1]);
+            const auto circuit = load_circuit(filtered[1]);
             const std::string variable = filtered[2];
             std::vector<analog::Constraint> constraints;
             constraints.reserve(circuit.constraints.size() + filtered.size() - 3);
             for (const auto& constraint_expr : circuit.constraints) {
                 constraints.push_back(analog::parse_constraint(constraint_expr));
             }
+            std::vector<analog::Expr> given;
             for (std::size_t i = 3; i < filtered.size(); ++i) {
-                constraints.push_back(
-                    analog::parse_constraint(analog::parse_expr(filtered[i])));
+                given.push_back(analog::parse_expr(filtered[i]));
+                constraints.push_back(analog::parse_constraint(given.back()));
             }
+            check_constraint_dimensions(circuit, given);
             if (constraints.empty()) {
                 throw std::runtime_error(
                     "--solve-constraint requires at least one .constraint directive "
@@ -853,7 +929,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
 
-            const auto circuit = analog::parse_netlist_file(filtered[1]);
+            const auto circuit = load_circuit(filtered[1]);
             std::vector<std::string> protected_nodes;
             for (std::size_t i = 2; i < filtered.size(); ++i) {
                 protected_nodes.push_back(filtered[i]);
@@ -872,7 +948,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
 
-            const auto circuit = analog::parse_netlist_file(filtered[1]);
+            const auto circuit = load_circuit(filtered[1]);
             const auto topology =
                 analog::rewrite_topology(circuit, {filtered[2], filtered[3]});
             if (explain) {
@@ -885,8 +961,9 @@ int main(int argc, char** argv) {
                 std::cerr << "raw Rth: " << analog::to_string(thevenin.rth) << '\n';
             }
 
-            const auto constraint =
-                analog::parse_constraint(analog::parse_expr(filtered[5]));
+            const auto constraint_expr = analog::parse_expr(filtered[5]);
+            check_constraint_dimensions(circuit, {constraint_expr}, true);
+            const auto constraint = analog::parse_constraint(constraint_expr);
             if (!contains_atom(constraint.lhs, "Rth") &&
                 !contains_atom(constraint.rhs, "Rth")) {
                 throw std::runtime_error(
@@ -911,7 +988,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
 
-            const auto circuit = analog::parse_netlist_file(filtered[1]);
+            const auto circuit = load_circuit(filtered[1]);
             const auto topology =
                 analog::rewrite_topology(circuit, {filtered[2], filtered[3]});
             if (explain) {

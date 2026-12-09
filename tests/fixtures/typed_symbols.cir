@@ -1,0 +1,9 @@
+* Symbols whose dimensions come from roles, a declaration, and nowhere.
+.type Vload voltage
+V1 in 0 Vin
+R1 in out R1
+G1 out 0 in 0 gm
+E1 x 0 out 0 k
+R2 x 0 (mul 2 Rs)
+R3 out 0 (mul a b)
+.constraint (eq (mul 0.4 R1) Vload)

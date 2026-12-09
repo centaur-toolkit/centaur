@@ -1,0 +1,4 @@
+* A resistor whose value is the source voltage: dimensionally wrong.
+V1 in 0 Vin
+R1 in out R1
+R2 out 0 Vin

@@ -6,6 +6,8 @@
 * Fig. 3-30(a):
 *   Right node: I1 + 5 A enters, 4 A + 3 A leaves.
 *   Left node: 3 A enters, I1 + I2 + 7 A leaves.
+* The unknowns only ever meet bare numbers, so their dimension is declared.
+.type I1 I2 I3 I4 Itop Ibottom current
 .constraint (eq (add I1 5) (add 4 3))
 .constraint (eq (add I1 I2 7) 3)
 *

@@ -1,8 +1,13 @@
 // These tests rely on assert(); keep it active in Release builds.
 #undef NDEBUG
 
+#include "centaur/analog_rules.h"
 #include "centaur/dimension.h"
+#include "centaur/mna.h"
+#include "centaur/netlist.h"
 #include "centaur/parser.h"
+#include "centaur/rewrite.h"
+#include "centaur/topology.h"
 
 #include <cassert>
 #include <iostream>
@@ -26,13 +31,19 @@ analog::Expr parse(const std::string& text) {
     return analog::parse_expr(text);
 }
 
-std::string dimension_name(const DimensionAnalysis& analysis, const std::string& symbol) {
-    const auto dimension = analysis.dimension_of(symbol);
+using Numbers = DimensionAnalysis::Numbers;
+
+std::string dimension_name(const DimensionAnalysis& analysis,
+                           const std::string& symbol,
+                           Numbers numbers = Numbers::Unknown) {
+    const auto dimension = analysis.dimension_of(symbol, numbers);
     return dimension.has_value() ? analog::to_string(*dimension) : "<undetermined>";
 }
 
-std::string expression_dimension(const DimensionAnalysis& analysis, const std::string& text) {
-    const auto dimension = analysis.dimension_of(parse(text));
+std::string expression_dimension(const DimensionAnalysis& analysis,
+                                 const std::string& text,
+                                 Numbers numbers = Numbers::Unknown) {
+    const auto dimension = analysis.dimension_of(parse(text), numbers);
     return dimension.has_value() ? analog::to_string(*dimension) : "<undetermined>";
 }
 
@@ -107,29 +118,43 @@ void test_inference() {
     expect(dimension_name(analysis, "fresh"), "<undetermined>");
 }
 
-// Numbers carry unwritten units; they are plain numbers only when nothing
-// says otherwise.
+// Numbers carry unwritten units. What the constraints prove is kept apart
+// from what follows if the numbers still free are plain.
 void test_literals() {
     DimensionAnalysis analysis;
-    // 2 is a plain number, so R is a resistance.
+    // If 2 is a plain number, R is a resistance; but 2 could have a unit.
     analysis.require(parse("(mul 2 R)"), dim::resistance(), "value of R1");
-    expect(dimension_name(analysis, "R"), "resistance");
-    // 10 takes the dimension of the other term.
+    expect(dimension_name(analysis, "R"), "<undetermined>");
+    expect(dimension_name(analysis, "R", Numbers::Plain), "resistance");
+    // A number in a sum takes the dimension of the other terms, so this
+    // one is proved.
     analysis.require(parse("(add Rx 10)"), dim::resistance(), "value of R2");
     expect(dimension_name(analysis, "Rx"), "resistance");
-    // Here 3 must be volts: no error.
-    analysis.require(parse("(div 3 R)"), dim::current(), "value of I1");
-    // 0.4 amperes times a resistance is a voltage.
-    analysis.declare("Vload", dim::voltage(), "declaration");
-    analysis.check(parse("(eq (mul 0.4 R) Vload)"), "constraint");
-    analysis.check(parse("(eq Vload (sub 12 (mul 2 2)))"), "constraint");
-    expect(dimension_name(analysis, "Vload"), "voltage");
 
-    // A lone symbol scaled by a number has that number's default.
-    DimensionAnalysis scaled;
-    scaled.check(parse("(eq y (mul 3 x))"), "constraint");
-    scaled.declare("x", dim::current(), "declaration");
-    expect(dimension_name(scaled, "y"), "current");
+    // 0.4 amperes times a resistance is a voltage: no error, and the
+    // declaration is what makes Vload's dimension known.
+    DimensionAnalysis load;
+    load.require(parse("R1"), dim::resistance(), "value of R1");
+    load.check(parse("(eq (mul 0.4 R1) Vload)"), "constraint");
+    expect(dimension_name(load, "Vload"), "<undetermined>");
+    expect(dimension_name(load, "Vload", Numbers::Plain), "resistance");
+    load.declare("Vload", dim::voltage(), "declaration");
+    expect(dimension_name(load, "Vload"), "voltage");
+    expect(dimension_name(load, "Vload", Numbers::Plain), "voltage");
+    load.check(parse("(eq Vload (sub 12 (mul 2 2)))"), "constraint");
+    // Here 3 must be volts: no error.
+    load.require(parse("(div 3 R1)"), dim::current(), "value of I1");
+
+    // Symbols that only ever meet numbers are not proved to be anything.
+    DimensionAnalysis currents;
+    currents.check(parse("(eq (add I1 I2 7) 3)"), "constraint");
+    expect(dimension_name(currents, "I1"), "<undetermined>");
+    expect(dimension_name(currents, "I1", Numbers::Plain), "dimensionless");
+    currents.declare("I2", dim::current(), "declaration");
+    expect(dimension_name(currents, "I1"), "current");
+
+    expect(expression_dimension(analysis, "(mul 2 Rx)"), "<undetermined>");
+    expect(expression_dimension(analysis, "(mul 2 Rx)", Numbers::Plain), "resistance");
 }
 
 void test_observables_and_relations() {
@@ -198,6 +223,156 @@ void test_errors() {
            }).empty());
 }
 
+template <class Action>
+std::string any_error_of(Action&& action) {
+    try {
+        action();
+    } catch (const std::exception& error) {
+        return error.what();
+    }
+    return "";
+}
+
+// A component's role gives its value a dimension; .type declares the rest.
+void test_netlist_types() {
+    const auto circuit = analog::parse_netlist(
+        "* comment\n"
+        ".type Vload voltage\n"
+        ".type Ia Ib current\n"
+        "V1 in 0 Vin\n"
+        "R1 in out R1\n"
+        "I1 0 out Is\n"
+        "E1 x 0 out 0 k\n"
+        "G1 out 0 in 0 gm\n"
+        "F1 out 0 R1 beta\n"
+        "R2 x 0 (add Rs 10)\n"
+        ".constraint (eq (mul 0.4 R1) Vload)\n"
+        ".constraint (eq (add Ia Ib) (current R1))\n");
+    assert(circuit.declarations.size() == 3);
+    assert(circuit.declarations[0].symbol == "Vload" && circuit.declarations[0].line == 2);
+    assert(circuit.declarations[2].symbol == "Ib" &&
+           circuit.declarations[2].dimension == dim::current());
+    assert(circuit.components.at(0).line == 4 && circuit.components.at(1).line == 5);
+
+    const auto analysis = analog::analyze_dimensions(circuit);
+    expect(dimension_name(analysis, "Vin"), "voltage");
+    expect(dimension_name(analysis, "R1"), "resistance");
+    expect(dimension_name(analysis, "Is"), "current");
+    expect(dimension_name(analysis, "k"), "dimensionless");
+    expect(dimension_name(analysis, "gm"), "conductance");
+    expect(dimension_name(analysis, "beta"), "dimensionless");
+    expect(dimension_name(analysis, "Rs"), "resistance");
+    expect(dimension_name(analysis, "Vload"), "voltage");
+    expect(dimension_name(analysis, "Ia"), "current");
+
+    // Declarations survive printing and topology rewriting.
+    const std::string printed = analog::circuit_to_netlist(circuit);
+    assert(printed.find(".type Vload voltage\n.type Ia current\n.type Ib current\n") !=
+           std::string::npos);
+    assert(analog::parse_netlist(printed).declarations.size() == 3);
+    assert(analog::rewrite_topology(circuit, {"out"}).circuit.declarations.size() == 3);
+
+    // Extra constraints are checked against the circuit's symbols.
+    assert(any_error_of([&] {
+               analog::analyze_dimensions(circuit, {parse("(lt (voltage out 0) Vin)")});
+           }).empty());
+    expect(any_error_of([&] {
+               analog::analyze_dimensions(circuit, {parse("(lt (voltage out 0) R1)")});
+           }),
+           "dimension mismatch in a constraint: (lt (voltage out 0) R1) combines a voltage "
+           "with a resistance\n  R1 is a resistance (the value of R1 (line 5))");
+
+    expect(any_error_of([] {
+               analog::analyze_dimensions(
+                   analog::parse_netlist("V1 in 0 Vin\nR1 in out R1\nR2 out 0 Vin\n"));
+           }),
+           "dimension mismatch in the value of R2 (line 3): it must be a resistance, but Vin "
+           "is a voltage\n  Vin is a voltage (the value of V1 (line 1))");
+    expect(any_error_of([] {
+               analog::analyze_dimensions(
+                   analog::parse_netlist(".type gm gain\nG1 out 0 in 0 gm\nR1 out 0 R\n"));
+           }),
+           "dimension mismatch in the value of G1 (line 2): it must be a conductance, but gm "
+           "is dimensionless\n  gm is dimensionless (the .type declaration (line 1))");
+    expect(any_error_of([] {
+               analog::analyze_dimensions(analog::parse_netlist(
+                   "V1 in 0 Vin\nR1 in 0 R1\n.constraint (eq (power R1) (mul Vin R1))\n"));
+           }),
+           "dimension mismatch in a .constraint: (eq (power R1) (mul R1 Vin)) combines a "
+           "power with a quantity of dimension voltage^2 current^-1\n"
+           "  R1 is a resistance (the value of R1 (line 2))\n"
+           "  Vin is a voltage (the value of V1 (line 1))");
+
+    expect(any_error_of([] { analog::parse_netlist(".type R\n"); }),
+           "line 1: expected '.type <symbol> [<symbol> ...] <dimension>'");
+    assert(any_error_of([] { analog::parse_netlist(".type R length\n"); })
+               .find("unknown dimension 'length'") != std::string::npos);
+}
+
+// The type system as a cross-check of the solver: every node voltage of a
+// symbolic circuit must have the dimension of a voltage, and every source
+// current that of a current, however the result was simplified.
+void expect_solution_dimensions(const analog::Circuit& circuit,
+                                const analog::Circuit& solved_circuit) {
+    const auto analysis = analog::analyze_dimensions(circuit);
+    const auto solution = analog::solve_operating_point(solved_circuit);
+    const auto rules = analog::analog_rules();
+    const auto verify = [&](const std::string& what,
+                            const analog::Expr& formula,
+                            const Dimension& expected) {
+        const analog::Expr shown = analog::optimize_expr(formula, rules, 12);
+        Rational number;
+        if (analog::numeric_value(shown, number)) {
+            return; // a bare number, such as a grounded node's 0
+        }
+        const auto found = analysis.dimension_of(shown, Numbers::Plain);
+        if (!found.has_value() || *found != expected) {
+            std::cerr << what << " = " << analog::to_string(shown) << " is "
+                      << (found.has_value() ? analog::to_string(*found) : "inconsistent")
+                      << ", expected " << analog::to_string(expected) << '\n';
+        }
+        assert(found.has_value() && *found == expected);
+    };
+    for (const auto& [node, formula] : solution.voltages) {
+        verify("V(" + node + ")", formula, dim::voltage());
+    }
+    for (const auto& [source, formula] : solution.source_currents) {
+        verify("I(" + source + ")", formula, dim::current());
+    }
+}
+
+void test_solutions_have_the_right_dimensions() {
+    const auto direct = [](const std::string& netlist) {
+        const auto circuit = analog::parse_netlist(netlist);
+        expect_solution_dimensions(circuit, circuit);
+    };
+    direct("V1 in 0 Vin\nR1 in out R1\nR2 out 0 R2\nR3 out 0 R3\n");
+    // Bridge with a detector.
+    direct("V1 top 0 Vs\nR1 top a R1\nR2 a 0 R2\nR3 top b R3\nR4 b 0 R4\nR5 a b R5\n");
+    // Current source, and every kind of dependent source.
+    direct("I1 0 a Is\nR1 a 0 R1\nR2 a b R2\nR3 b 0 R3\n");
+    direct("V1 in 0 Vs\nR1 in x R1\nE1 y 0 x 0 k\nR2 y out R2\nG1 out 0 x 0 gm\n"
+           "R3 out 0 R3\nF1 x 0 R2 beta\nR4 x 0 R4\n");
+
+    // After topology rewriting the values are structural forms.
+    std::string ladder = "V1 n0 0 Vin\n";
+    for (int i = 1; i <= 6; ++i) {
+        const std::string k = std::to_string(i);
+        ladder += "Ra" + k + " n" + std::to_string(i - 1) + " n" + k + " Ra" + k + "\n";
+        ladder += "Rb" + k + " n" + k + " 0 Rb" + k + "\n";
+    }
+    const auto circuit = analog::parse_netlist(ladder);
+    expect_solution_dimensions(circuit, analog::rewrite_topology(circuit, {"n6"}).circuit);
+    expect_solution_dimensions(circuit, analog::rewrite_topology(circuit, {"n3"}).circuit);
+
+    // Thevenin equivalents: a voltage and a resistance.
+    const auto analysis = analog::analyze_dimensions(circuit);
+    const auto thevenin = analog::solve_thevenin(
+        analog::rewrite_topology(circuit, {"n6"}).circuit, "n6", "0");
+    assert(*analysis.dimension_of(thevenin.vth, Numbers::Plain) == dim::voltage());
+    assert(*analysis.dimension_of(thevenin.rth, Numbers::Plain) == dim::resistance());
+}
+
 } // namespace
 
 int main() {
@@ -206,5 +381,7 @@ int main() {
     test_literals();
     test_observables_and_relations();
     test_errors();
+    test_netlist_types();
+    test_solutions_have_the_right_dimensions();
     return 0;
 }

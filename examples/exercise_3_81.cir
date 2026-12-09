@@ -7,6 +7,9 @@ R2 top 0 R2
 *
 * Vload = 12 V - (2 A)(2 ohm) = 8 V.
 * The remaining branch current is 2 A - 0.4 A = 1.6 A.
+* Vload appears only in constraints; saying it is a voltage also makes the
+* bare numbers that multiply R1 and R2 amperes.
+.type Vload voltage
 .constraint (eq Vload (sub 12 (mul 2 2)))
 .constraint (eq (mul 0.4 R1) Vload)
 .constraint (eq (mul (sub 2 0.4) R2) Vload)

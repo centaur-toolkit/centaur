@@ -77,10 +77,17 @@ class DimensionError : public std::runtime_error {
 // they are added, and one that cannot hold throws DimensionError.
 //
 // A numeric literal is an unknown as well, because numbers in netlists
-// carry unwritten units: in (mul 0.4 R1) the 0.4 may be amperes. Literals
-// left free once everything else is known are taken as plain numbers.
+// carry unwritten units: in (mul 0.4 R1) the 0.4 may be amperes. So a
+// mismatch that a number could absorb is not an error, and what is known
+// about a symbol comes in two strengths: what the constraints prove, and
+// what follows if the numbers still free are plain, unitless numbers.
 class DimensionAnalysis {
   public:
+    enum class Numbers {
+        Unknown, // only what the constraints prove
+        Plain,   // also assume numbers left free are dimensionless
+    };
+
     // The symbol has this dimension. `context` says where, for messages.
     void declare(const std::string& symbol,
                  const Dimension& dimension,
@@ -96,12 +103,14 @@ class DimensionAnalysis {
     // Every symbol seen so far, in alphabetical order.
     std::vector<std::string> symbols() const;
 
-    // The symbol's dimension, when the constraints determine it.
-    std::optional<Dimension> dimension_of(const std::string& symbol) const;
+    // The symbol's dimension, when it is determined.
+    std::optional<Dimension> dimension_of(const std::string& symbol,
+                                          Numbers numbers = Numbers::Unknown) const;
 
-    // The expression's dimension, when the constraints determine it. Does
-    // not add constraints; nullopt also when the expression is inconsistent.
-    std::optional<Dimension> dimension_of(const Expr& expr) const;
+    // The expression's dimension, when it is determined. Does not add
+    // constraints; nullopt also when the expression is inconsistent.
+    std::optional<Dimension> dimension_of(const Expr& expr,
+                                          Numbers numbers = Numbers::Unknown) const;
 
   private:
     // sum of coefficient * unknown, plus a known dimension
