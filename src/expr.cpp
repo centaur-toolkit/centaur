@@ -71,6 +71,19 @@ Expr apply_sign(bool negative, Expr value) {
     return negative ? make_neg(std::move(value)) : std::move(value);
 }
 
+// Arguments of a sum or product with nested sums or products of the same
+// kind spliced in: (add (add a b) c) is shown as (add a b c).
+void display_args(const Expr& expr, std::vector<const Expr*>& out) {
+    const bool associative = expr.op == "add" || expr.op == "mul";
+    for (const auto& arg : expr.args) {
+        if (associative && !arg.is_atom() && arg.op == expr.op) {
+            display_args(arg, out);
+        } else {
+            out.push_back(&arg);
+        }
+    }
+}
+
 bool display_less(const std::string& lhs, const std::string& rhs) {
     const bool lhs_compound = !lhs.empty() && lhs.front() == '(';
     const bool rhs_compound = !rhs.empty() && rhs.front() == '(';
@@ -127,10 +140,12 @@ std::string to_string(const Expr& expr) {
         return expr.op;
     }
 
+    std::vector<const Expr*> args;
+    display_args(expr, args);
     std::vector<std::string> rendered_args;
-    rendered_args.reserve(expr.args.size());
-    for (const auto& arg : expr.args) {
-        rendered_args.push_back(to_string(arg));
+    rendered_args.reserve(args.size());
+    for (const Expr* arg : args) {
+        rendered_args.push_back(to_string(*arg));
     }
     if (is_commutative(expr.op)) {
         std::sort(rendered_args.begin(), rendered_args.end(), display_less);
@@ -154,10 +169,12 @@ std::string to_result_string(const Expr& expr) {
         return value.to_string();
     }
 
+    std::vector<const Expr*> args;
+    display_args(expr, args);
     std::vector<std::string> rendered_args;
-    rendered_args.reserve(expr.args.size());
-    for (const auto& arg : expr.args) {
-        rendered_args.push_back(to_result_string(arg));
+    rendered_args.reserve(args.size());
+    for (const Expr* arg : args) {
+        rendered_args.push_back(to_result_string(*arg));
     }
     if (is_commutative(expr.op)) {
         std::sort(rendered_args.begin(), rendered_args.end(), display_less);

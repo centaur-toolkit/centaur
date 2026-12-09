@@ -349,6 +349,22 @@ void test_saturation_node_limit() {
     assert(!analog::saturate(small, blowup, 100, 2000).hit_node_limit);
 }
 
+// Nested sums and products print flat: association is not information.
+void test_flat_display() {
+    const auto shown = [](const std::string& text) {
+        return analog::to_string(analog::parse_expr(text));
+    };
+    assert(shown("(add (add a b) c)") == "(add a b c)");
+    assert(shown("(add a (add b (add c d)))") == "(add a b c d)");
+    assert(shown("(mul (mul x y) (add (add a b) c))") == "(mul x y (add a b c))");
+    assert(analog::to_result_string(analog::parse_expr("(add (add 1/2 b) c)")) ==
+           "(add 0.5 b c)");
+    // Only associative operators, and only into the same operator.
+    assert(shown("(sub (sub a b) c)") == "(sub (sub a b) c)");
+    assert(shown("(add (mul a b) c)") == "(add c (mul a b))");
+    assert(shown("(div (div a b) c)") == "(div (div a b) c)");
+}
+
 } // namespace
 
 int main() {
@@ -1067,6 +1083,7 @@ int main() {
     test_thevenin_ideal_source_port();
     test_parser_rejects_empty_calls();
     test_saturation_node_limit();
+    test_flat_display();
 
     return 0;
 }
