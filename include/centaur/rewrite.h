@@ -3,6 +3,7 @@
 #include "centaur/egraph.h"
 #include "centaur/expr.h"
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <vector>
@@ -18,8 +19,12 @@ struct Rewrite {
 struct SaturationResult {
     int iterations = 0;
     int applied = 0;
+    bool hit_node_limit = false;
     std::map<std::string, int> rule_counts;
 };
+
+// Saturation stops early once the e-graph holds this many e-classes.
+constexpr std::size_t kDefaultNodeLimit = 20000;
 
 struct Extraction {
     Expr expr;
@@ -28,7 +33,8 @@ struct Extraction {
 
 SaturationResult saturate(EGraph& graph,
                           const std::vector<Rewrite>& rules,
-                          int max_iterations);
+                          int max_iterations,
+                          std::size_t node_limit = kDefaultNodeLimit);
 
 Extraction extract_best(EGraph& graph, int root_class, int rounds = 48);
 

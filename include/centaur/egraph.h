@@ -31,6 +31,8 @@ public:
     std::vector<int> representatives();
     const std::vector<ENode>& nodes(int class_id);
     std::size_t class_count();
+    // E-classes ever created, including ones merged away; cheap to query.
+    std::size_t total_classes() const { return classes_.size(); }
 
 private:
     std::vector<EClass> classes_;

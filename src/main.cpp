@@ -167,7 +167,9 @@ analog::Expr optimize(const analog::Expr& expr,
     if (explain) {
         std::cerr << label << ": saturated " << result.applied << " rewrites over "
                   << result.iterations << " iterations; " << graph.class_count()
-                  << " e-classes\n";
+                  << " e-classes"
+                  << (result.hit_node_limit ? " (stopped at the e-graph size limit)" : "")
+                  << '\n';
         for (const auto& [name, count] : result.rule_counts) {
             std::cerr << "  " << name << ": " << count << '\n';
         }

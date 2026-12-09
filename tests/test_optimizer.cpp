@@ -324,6 +324,31 @@ void test_parser_rejects_empty_calls() {
     assert(parse_error("R1").empty());
 }
 
+// Associativity plus commutativity enumerates every bracketing and order of a
+// long sum; the node limit must stop saturation and still allow extraction.
+void test_saturation_node_limit() {
+    const std::vector<analog::Rewrite> blowup{
+        {"comm", analog::parse_expr("(add ?a ?b)"), analog::parse_expr("(add ?b ?a)")},
+        {"assoc", analog::parse_expr("(add (add ?a ?b) ?c)"),
+         analog::parse_expr("(add ?a (add ?b ?c))")},
+        {"assoc-rev", analog::parse_expr("(add ?a (add ?b ?c))"),
+         analog::parse_expr("(add (add ?a ?b) ?c)")},
+    };
+    analog::EGraph graph;
+    const int root = graph.add(analog::parse_expr(
+        "(add a (add b (add c (add d (add e (add f (add g (add h (add i j)))))))))"));
+    const auto result = analog::saturate(graph, blowup, 100, 2000);
+    assert(result.hit_node_limit);
+    // At most one rule application's worth of nodes past the limit.
+    assert(graph.total_classes() < 2000 + 16);
+    const auto best = analog::extract_best(graph, root);
+    assert(analog::to_string(best.expr).size() > 0);
+
+    analog::EGraph small;
+    small.add(analog::parse_expr("(add a b)"));
+    assert(!analog::saturate(small, blowup, 100, 2000).hit_node_limit);
+}
+
 } // namespace
 
 int main() {
@@ -1041,6 +1066,7 @@ int main() {
     test_singular_diagnostics();
     test_thevenin_ideal_source_port();
     test_parser_rejects_empty_calls();
+    test_saturation_node_limit();
 
     return 0;
 }

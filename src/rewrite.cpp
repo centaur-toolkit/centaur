@@ -138,10 +138,12 @@ bool better(const Expr& expr, double cost, const Best& current) {
 
 SaturationResult saturate(EGraph& graph,
                           const std::vector<Rewrite>& rules,
-                          int max_iterations) {
+                          int max_iterations,
+                          std::size_t node_limit) {
     SaturationResult result;
 
-    for (int iteration = 0; iteration < max_iterations; ++iteration) {
+    for (int iteration = 0; iteration < max_iterations && !result.hit_node_limit;
+         ++iteration) {
         graph.rebuild();
         bool changed = false;
 
@@ -152,6 +154,10 @@ SaturationResult saturate(EGraph& graph,
                 match_pattern(graph, rule.lhs, rep, {}, matches);
 
                 for (const auto& subst : matches) {
+                    if (graph.total_classes() >= node_limit) {
+                        result.hit_node_limit = true;
+                        break;
+                    }
                     const int rhs = instantiate(graph, rule.rhs, subst);
                     if (graph.unite(rep, rhs)) {
                         changed = true;
@@ -159,6 +165,12 @@ SaturationResult saturate(EGraph& graph,
                         ++result.rule_counts[rule.name];
                     }
                 }
+                if (result.hit_node_limit) {
+                    break;
+                }
+            }
+            if (result.hit_node_limit) {
+                break;
             }
         }
 
