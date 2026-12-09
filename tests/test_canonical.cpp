@@ -7,6 +7,7 @@
 #include "centaur/netlist.h"
 #include "centaur/parser.h"
 #include "centaur/rewrite.h"
+#include "centaur/topology.h"
 
 #include <cassert>
 #include <iostream>
@@ -434,6 +435,14 @@ std::string node_voltage(const std::string& netlist, const std::string& node) {
         analog::optimize_expr(voltages.at(node), analog::analog_rules(), 12));
 }
 
+std::string node_voltage_after_rewrite(const std::string& netlist, const std::string& node) {
+    const auto rewritten =
+        analog::rewrite_topology(analog::parse_netlist(netlist), {node});
+    const auto voltages = analog::solve_node_voltages(rewritten.circuit);
+    return analog::to_string(
+        analog::optimize_expr(voltages.at(node), analog::analog_rules(), 12));
+}
+
 void test_result_size() {
     // An ideal VCVS output is just gain times input.
     expect(node_voltage("V1 a 0 Vs\nR1 a b R1\nE1 b 0 a 0 k\n", "b"), "(mul Vs k)");
@@ -443,6 +452,115 @@ void test_result_size() {
     // Reduced forms stay small where unreduced elimination output grew fast.
     assert(node_voltage(ladder(3), "n3").size() < 250);
     assert(node_voltage(ladder(5), "n5").size() < 1000);
+}
+
+// Rewrites the topology with `observed` nodes protected, solves the result
+// symbolically, and checks each observed voltage at `point` against an exact
+// numeric solve of the original circuit.
+void expect_rewrite_preserves(const std::string& netlist,
+                              const std::vector<std::string>& observed,
+                              const Point& point) {
+    const auto circuit = analog::parse_netlist(netlist);
+    auto numeric_circuit = circuit;
+    for (auto& component : numeric_circuit.components) {
+        component.value = analog::simplify_expr(substitute(component.value, point));
+    }
+    const auto expected = analog::solve_node_voltages(numeric_circuit);
+    const auto rewritten = analog::rewrite_topology(circuit, observed);
+    const auto solved = analog::solve_node_voltages(rewritten.circuit);
+    for (const auto& node : observed) {
+        Rational value;
+        assert(analog::numeric_value(analog::simplify_expr(expected.at(node)), value));
+        const Expr formula =
+            analog::optimize_expr(solved.at(node), analog::analog_rules(), 12);
+        const auto actual = evaluate(formula, point);
+        if (!actual.has_value() || *actual != value) {
+            std::cerr << "V(" << node << ") = " << analog::to_string(formula)
+                      << "\n  expected " << value.to_string() << " at the test point\n";
+        }
+        assert(actual.has_value() && *actual == value);
+    }
+}
+
+// A voltage source behind a series resistor, loaded by a shunt resistor, is
+// replaced by its Thevenin equivalent when nothing observes the parts.
+void test_source_transformation() {
+    const std::string divider =
+        "V1 in 0 Vin\nR1 in mid R1\nR2 mid 0 R2\nR3 mid out R3\nR4 out 0 R4\n";
+    const auto rewrite = [](const std::string& netlist,
+                            const std::vector<std::string>& nodes,
+                            const std::vector<std::string>& components = {}) {
+        return analog::rewrite_topology(analog::parse_netlist(netlist), nodes, components);
+    };
+
+    const auto reduced = rewrite(divider, {"out"});
+    assert(reduced.transformed_source_dividers == 1);
+    assert(reduced.merged_series_resistor_groups == 1);
+    assert(reduced.removed_components == 2);
+    expect(analog::circuit_to_netlist(reduced.circuit),
+           "Vth1 in 0 (vdiv Vin R1 R2)\n"
+           "Rser1 in out (add R3 (par R1 R2))\n"
+           "R4 out 0 R4\n");
+    expect(reduced.trace.at(0),
+           "source-divider: V1 in 0 Vin through R1 in mid R1 over R2 mid 0 R2 -> "
+           "Vth1 in 0 (vdiv Vin R1 R2) + Rth1 in mid (par R1 R2)");
+
+    // Not when the tap or the source node is observed: their voltages would
+    // change meaning.
+    assert(rewrite(divider, {"mid", "out"}).transformed_source_dividers == 0);
+    assert(rewrite(divider, {"in", "out"}).transformed_source_dividers == 0);
+    // Not when one of the three parts is observed.
+    for (const char* part : {"V1", "R1", "R2"}) {
+        assert(rewrite(divider, {"out"}, {part}).transformed_source_dividers == 0);
+    }
+    // Not when the source node feeds anything else.
+    assert(rewrite(divider + "R5 in out R5\n", {"out"}).transformed_source_dividers == 0);
+    // Not when the tap controls a dependent source.
+    assert(rewrite(divider + "G1 out 0 mid 0 gm\n", {"out"}).transformed_source_dividers == 0);
+    // Only independent sources.
+    assert(rewrite("V2 c 0 Vc\nE1 in 0 c 0 k\nR1 in mid R1\nR2 mid 0 R2\n"
+                   "R3 mid out R3\nR4 out 0 R4\n",
+                   {"out"})
+               .transformed_source_dividers == 0);
+
+    const Point point = {{"Vin", number("12")}, {"R1", number("4.7")}, {"R2", number("10")},
+                         {"R3", number("22/3")}, {"R4", number("15")}, {"R5", number("8")},
+                         {"Vx", number("-5/2")}};
+    expect_rewrite_preserves(divider, {"out"}, point);
+    // The source keeps its orientation whichever terminal is the inner one.
+    expect_rewrite_preserves(
+        "V1 0 in Vin\nR1 in mid R1\nR2 mid 0 R2\nR3 mid out R3\nR4 out 0 R4\n", {"out"}, point);
+    expect_rewrite_preserves(
+        "V1 in ref Vin\nR1 in mid R1\nR2 mid ref R2\nR3 mid out R3\nR4 out 0 R4\nR5 ref 0 R5\n",
+        {"out"}, point);
+    // Two sources, each behind its own divider, meeting at the output.
+    expect_rewrite_preserves(
+        "V1 a 0 Vin\nR1 a m R1\nR2 m 0 R2\nR3 m out R3\n"
+        "V2 b 0 Vx\nR4 b out R4\nR5 out 0 R5\n",
+        {"out"}, point);
+
+    // A ladder reduces stage by stage into nested dividers.
+    const auto ladder3 = rewrite(ladder(3), {"n3"});
+    assert(ladder3.transformed_source_dividers == 2);
+    expect(node_voltage_after_rewrite(ladder(2), "n2"),
+           "(vdiv (vdiv Vin Ra1 Rb1) (add Ra2 (par Ra1 Rb1)) Rb2)");
+    expect(node_voltage_after_rewrite(ladder(3), "n3"),
+           "(vdiv (vdiv (vdiv Vin Ra1 Rb1) (add Ra2 (par Ra1 Rb1)) Rb2) "
+           "(add Ra3 (par Rb2 (add Ra2 (par Ra1 Rb1)))) Rb3)");
+    // Size grows quadratically with the number of stages, not exponentially.
+    // (Unreduced, nine stages took over 20000 characters.)
+    assert(node_voltage_after_rewrite(ladder(9), "n9").size() < 1000);
+    assert(node_voltage_after_rewrite(ladder(12), "n12").size() < 2000);
+    for (int stages : {3, 6, 10}) {
+        expect_rewrite_preserves(ladder(stages), {"n" + std::to_string(stages)},
+                                 ladder_point(stages));
+    }
+    // Observing a middle node: source transformations from the near end,
+    // series and parallel merges from the far end.
+    expect(node_voltage_after_rewrite(ladder(3), "n2"),
+           "(vdiv (vdiv Vin Ra1 Rb1) (add Ra2 (par Ra1 Rb1)) (par Rb2 (add Ra3 Rb3)))");
+    expect_rewrite_preserves(ladder(7), {"n4"}, ladder_point(7));
+    expect_rewrite_preserves(ladder(5), {"n2", "n4"}, ladder_point(5));
 }
 
 std::string solve_error(const std::string& netlist) {
@@ -482,6 +600,7 @@ int main(int argc, char** argv) {
         {"symbolic_solutions_match_numeric", test_symbolic_solutions_match_numeric},
         {"structural_fallback", test_structural_fallback},
         {"result_size", test_result_size},
+        {"source_transformation", test_source_transformation},
         {"symbolic_singularity", test_symbolic_singularity},
     };
     for (const auto& [name, test] : tests) {

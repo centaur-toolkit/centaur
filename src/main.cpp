@@ -75,6 +75,8 @@ void print_topology_summary(const analog::TopologyRewriteResult& topology,
               << topology.removed_voltage_source_parallel_resistors << '\n';
     std::cerr << prefix << "topology self-controlled current source groups folded: "
               << topology.folded_self_controlled_current_source_groups << '\n';
+    std::cerr << prefix << "topology source dividers transformed: "
+              << topology.transformed_source_dividers << '\n';
     std::cerr << prefix << "topology components removed: "
               << topology.removed_components << '\n';
     if (!topology.trace.empty()) {

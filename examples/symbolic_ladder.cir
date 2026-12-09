@@ -1,0 +1,11 @@
+* Three-stage symbolic resistor ladder.
+* With only the far end observed, the topology pass reduces it stage by
+* stage with source transformations, so V(n3) comes out as nested voltage
+* dividers and Rth as nested series/parallel resistances.
+V1 n0 0 Vin
+Ra1 n0 n1 Ra1
+Rb1 n1 0 Rb1
+Ra2 n1 n2 Ra2
+Rb2 n2 0 Rb2
+Ra3 n2 n3 Ra3
+Rb3 n3 0 Rb3

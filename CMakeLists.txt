@@ -114,6 +114,29 @@ add_test(
 set_tests_properties(cli_inequality_any_value PROPERTIES PASS_REGULAR_EXPRESSION "^R: any value[\r\n]*$")
 
 add_test(
+    NAME symbolic_ladder_voltage
+    COMMAND centaur --solve ${CMAKE_CURRENT_SOURCE_DIR}/examples/symbolic_ladder.cir
+            --voltage n3 0
+)
+set_tests_properties(symbolic_ladder_voltage PROPERTIES PASS_REGULAR_EXPRESSION
+    "^V n3 0: \\(vdiv \\(vdiv \\(vdiv Vin Ra1 Rb1\\) \\(add Ra2 \\(par Ra1 Rb1\\)\\) Rb2\\) \\(add Ra3 \\(par Rb2 \\(add Ra2 \\(par Ra1 Rb1\\)\\)\\)\\) Rb3\\)[\r\n]*$")
+
+add_test(
+    NAME symbolic_ladder_thevenin
+    COMMAND centaur --thevenin ${CMAKE_CURRENT_SOURCE_DIR}/examples/symbolic_ladder.cir n3 0
+)
+set_tests_properties(symbolic_ladder_thevenin PROPERTIES PASS_REGULAR_EXPRESSION
+    "Rth n3 0: \\(par Rb3 \\(add Ra3 \\(par Rb2 \\(add Ra2 \\(par Ra1 Rb1\\)\\)\\)\\)\\)[\r\n]*$")
+
+add_test(
+    NAME symbolic_ladder_topology
+    COMMAND centaur --explain --rewrite-topology
+            ${CMAKE_CURRENT_SOURCE_DIR}/examples/symbolic_ladder.cir n3 0
+)
+set_tests_properties(symbolic_ladder_topology PROPERTIES PASS_REGULAR_EXPRESSION
+    "topology source dividers transformed: 2[\r\n].*Rser2 n0 n3 \\(add Ra3 \\(par Rb2 \\(add Ra2 \\(par Ra1 Rb1\\)\\)\\)\\)[\r\n]+Rb3 n3 0 Rb3")
+
+add_test(
     NAME cli_equation_no_solution
     COMMAND centaur --solve-for R "(eq (add R 1) (add R 2))"
 )
@@ -2267,7 +2290,7 @@ set_tests_properties(
     exercise_3_86_topology
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-        "Rpar1 bulb 0 \\(par 240 60\\)"
+        "^Vth1 src 0 \\(vdiv Vs 10 55\\)[\r\n]+Rser1 src bulb \\(add 40 \\(par 10 55\\)\\)[\r\n]+Rpar1 bulb 0 \\(par 240 60\\)[\r\n]*$"
 )
 
 add_test(

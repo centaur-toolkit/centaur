@@ -361,6 +361,9 @@ Current rules:
 - a resistor in series with an ideal current source is removed and the source is
   reconnected across the branch
 - a resistor in parallel with an ideal voltage source is removed
+- a voltage source behind a series resistor and loaded by a shunt resistor is
+  replaced by its Thevenin equivalent (source transformation), when neither
+  of its nodes is observed
 
 The solve path is query-aware. Explicit `--voltage` queries protect their nodes;
 explicit `--current`, `--power`, and `--seen-resistance` queries protect their
@@ -385,6 +388,24 @@ Example trace line:
 
 ```text
 series-resistors: R4 inner tail 4 + R8 tail right 8 through tail -> Rser2 inner right (add 4 8)
+```
+
+Source transformation is what keeps ladder-like circuits readable. Solved as
+one system, a symbolic ladder's output is a ratio of polynomials whose size
+grows exponentially with the number of stages. Reduced stage by stage, the
+way it is done by hand, it is a nest of dividers:
+
+```sh
+./build/centaur --solve examples/symbolic_ladder.cir --voltage n3 0
+./build/centaur --thevenin examples/symbolic_ladder.cir n3 0
+```
+
+Output:
+
+```text
+V n3 0: (vdiv (vdiv (vdiv Vin Ra1 Rb1) (add Ra2 (par Ra1 Rb1)) Rb2) (add Ra3 (par Rb2 (add Ra2 (par Ra1 Rb1)))) Rb3)
+Vth n3 0: (vdiv (vdiv (vdiv Vin Ra1 Rb1) (add Ra2 (par Ra1 Rb1)) Rb2) (add Ra3 (par Rb2 (add Ra2 (par Ra1 Rb1)))) Rb3)
+Rth n3 0: (par Rb3 (add Ra3 (par Rb2 (add Ra2 (par Ra1 Rb1)))))
 ```
 
 ## Expression Language

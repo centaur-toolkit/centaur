@@ -19,6 +19,7 @@ struct TopologyRewriteResult {
     int removed_current_source_series_resistors = 0;
     int removed_voltage_source_parallel_resistors = 0;
     int folded_self_controlled_current_source_groups = 0;
+    int transformed_source_dividers = 0;
     int removed_components = 0;
     int iterations = 0;
 };

@@ -190,6 +190,7 @@ void add_counts(TopologyRewriteResult& total, const TopologyRewriteResult& delta
         delta.removed_voltage_source_parallel_resistors;
     total.folded_self_controlled_current_source_groups +=
         delta.folded_self_controlled_current_source_groups;
+    total.transformed_source_dividers += delta.transformed_source_dividers;
     total.removed_components += delta.removed_components;
     total.trace.insert(total.trace.end(), delta.trace.begin(), delta.trace.end());
 }
@@ -742,6 +743,113 @@ TopologyRewriteResult remove_resistors_parallel_with_voltage_sources_once(
     return result;
 }
 
+void append_parallel_terms(std::vector<Expr>& terms, const Expr& value) {
+    if (!value.is_atom() && value.op == "par") {
+        for (const auto& arg : value.args) {
+            append_parallel_terms(terms, arg);
+        }
+        return;
+    }
+    terms.push_back(value);
+}
+
+// Source transformation. A voltage source in series with a resistor, loaded
+// by a resistor back to the source's other terminal,
+//
+//     inner --Rseries-- tap            inner --(Rseries || Rshunt)-- tap
+//       |                |               |
+//       V              Rshunt   ==>      V * Rshunt / (Rseries + Rshunt)
+//       |                |               |
+//     common ---------- common         common
+//
+// is its Thevenin equivalent as seen from tap and common. The rest of the
+// circuit cannot tell the difference, and the tap usually becomes a plain
+// series node afterwards, so a ladder reduces stage by stage into a nested
+// divider instead of being solved as one large system.
+//
+// The inner node must carry nothing but the source and the series resistor,
+// and like the tap it must not be observed: its voltage changes meaning.
+TopologyRewriteResult transform_one_source_divider(
+    const Circuit& circuit,
+    const std::set<std::string>& protected_nodes,
+    const std::set<std::string>& protected_components,
+    int replacement_id) {
+    TopologyRewriteResult result;
+    const auto incident = incident_components(circuit);
+
+    for (std::size_t source_index = 0; source_index < circuit.components.size();
+         ++source_index) {
+        const auto& source = circuit.components[source_index];
+        if (source.type != ComponentType::VoltageSource ||
+            is_protected_component(protected_components, source)) {
+            continue;
+        }
+        for (const bool inner_is_positive : {true, false}) {
+            const std::string& inner = inner_is_positive ? source.positive : source.negative;
+            const std::string& common = inner_is_positive ? source.negative : source.positive;
+            if (inner == common || is_protected(protected_nodes, inner)) {
+                continue;
+            }
+            const auto& at_inner = incident.at(inner);
+            if (at_inner.size() != 2) {
+                continue;
+            }
+            const std::size_t series_index =
+                at_inner[0] == source_index ? at_inner[1] : at_inner[0];
+            const auto& series = circuit.components[series_index];
+            if (series.type != ComponentType::Resistor ||
+                is_protected_component(protected_components, series)) {
+                continue;
+            }
+            const std::string tap = other_terminal(series, inner);
+            if (tap == inner || tap == common || is_protected(protected_nodes, tap)) {
+                continue;
+            }
+
+            for (const std::size_t shunt_index : incident.at(tap)) {
+                const auto& shunt = circuit.components[shunt_index];
+                if (shunt_index == series_index || shunt.type != ComponentType::Resistor ||
+                    is_protected_component(protected_components, shunt) ||
+                    other_terminal(shunt, tap) != common) {
+                    continue;
+                }
+
+                Component thevenin_source = source;
+                thevenin_source.name = "Vth" + std::to_string(replacement_id);
+                thevenin_source.value =
+                    call("vdiv", {source.value, series.value, shunt.value});
+                Component thevenin_resistor = series;
+                thevenin_resistor.name = "Rth" + std::to_string(replacement_id);
+                std::vector<Expr> parallel;
+                append_parallel_terms(parallel, series.value);
+                append_parallel_terms(parallel, shunt.value);
+                thevenin_resistor.value = call("par", std::move(parallel));
+
+                result.trace.push_back(
+                    "source-divider: " + component_text(source) + " through " +
+                    component_text(series) + " over " + component_text(shunt) + " -> " +
+                    component_text(thevenin_source) + " + " +
+                    component_text(thevenin_resistor));
+                for (std::size_t i = 0; i < circuit.components.size(); ++i) {
+                    if (i == source_index) {
+                        result.circuit.components.push_back(thevenin_source);
+                    } else if (i == series_index) {
+                        result.circuit.components.push_back(thevenin_resistor);
+                    } else if (i != shunt_index) {
+                        result.circuit.components.push_back(circuit.components[i]);
+                    }
+                }
+                result.transformed_source_dividers = 1;
+                result.removed_components = 1;
+                return result;
+            }
+        }
+    }
+
+    result.circuit = circuit;
+    return result;
+}
+
 } // namespace
 
 TopologyRewriteResult rewrite_parallel_resistors(const Circuit& circuit) {
@@ -850,6 +958,17 @@ TopologyRewriteResult rewrite_topology(
             changed = true;
             total.circuit = std::move(current_parallel.circuit);
             add_counts(total, current_parallel);
+        }
+
+        auto source_divider = transform_one_source_divider(
+            total.circuit,
+            protected_node_names,
+            protected_component_names(),
+            total.transformed_source_dividers + 1);
+        if (source_divider.transformed_source_dividers > 0) {
+            changed = true;
+            total.circuit = std::move(source_divider.circuit);
+            add_counts(total, source_divider);
         }
 
         if (!changed) {
