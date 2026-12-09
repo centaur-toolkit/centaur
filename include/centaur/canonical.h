@@ -14,22 +14,38 @@ namespace analog {
 //
 // Sums, products, quotients and negations are interpreted exactly. Anything
 // else becomes a single indeterminate: a symbol such as R1, or a structural
-// form such as (par R1 R2) that the topology pass produced, so that results
-// keep that structure instead of being multiplied out.
+// form such as (par R1 R2) or (vdiv Vin R1 R2) that the topology pass
+// produced, so that results keep that structure instead of being multiplied
+// out.
 //
-// Treating forms as independent indeterminates is only exact while they are
-// independent. When a symbol occurs in two of them, or twice in one, an
-// identity could go unnoticed, so par and vdiv are then expanded into
-// arithmetic and only the symbols themselves stay indeterminate.
+// Treating forms as indeterminates is only exact while they are algebraically
+// independent; otherwise an identity between them would go unnoticed. They
+// are independent when they can be ordered so that each depends on a symbol
+// none of the earlier ones contain: (vdiv Vin R1 R2) and (par R1 R2) are,
+// because only the first has Vin, while (par R1 R2) next to R1 and R2
+// themselves is not. That a form really depends on a symbol is established
+// by evaluating it at two points that differ only there. When the forms are
+// not independent, par and vdiv are expanded into arithmetic and only the
+// symbols stay indeterminate. A form whose definition is just a polynomial,
+// such as (par R R), is replaced by it.
 class Canonicalizer {
   public:
-    // `expressions` are all the expressions that will be converted; they fix
-    // the set and order of indeterminates. Pass them simplified
-    // (simplify_expr), and convert those same expressions.
-    explicit Canonicalizer(const std::vector<Expr>& expressions);
+    // What to do with structural forms such as (par R1 R2).
+    enum class Forms {
+        Keep,   // as indeterminates when independent, otherwise expand
+        Expand, // always expand them into arithmetic
+    };
 
-    // Throws std::domain_error when the expression divides by zero.
-    RationalFunction convert(const Expr& expr) const;
+    explicit Canonicalizer(Forms forms = Forms::Keep)
+        : expand_idioms_(forms == Forms::Expand) {}
+
+    // Whether structural forms were expanded, by request or by necessity.
+    bool expanded() const { return expand_idioms_; }
+
+    // Converts all the expressions over one shared set of indeterminates,
+    // which later calls to render() refer to. Throws std::domain_error when
+    // an expression divides by zero.
+    std::vector<RationalFunction> convert(const std::vector<Expr>& expressions);
 
     // A compact expression equal to `value`: the polynomial part split off,
     // par and vdiv shapes recognized, and sums factored.
@@ -40,11 +56,20 @@ class Canonicalizer {
     std::vector<Expr> symbols_;      // indeterminate id -> expression
     std::map<std::string, int> ids_; // to_string(expression) -> id
 
+    static std::optional<Expr> polynomial_definition(const Expr& idiom);
+    static Expr inline_polynomial_idioms(const Expr& expr);
+    static bool independent(const std::map<std::string, Expr>& indeterminates);
+
     void collect(const Expr& expr, std::map<std::string, Expr>& found) const;
+    void assign_ids(const std::vector<Expr>& expressions);
+    RationalFunction convert_one(const Expr& expr) const;
 };
 
 // The canonical form of one expression: reduced to lowest terms and rendered
-// compactly. nullopt when it divides by zero or would be too large to expand.
+// compactly. Structural forms are kept when they are independent, unless
+// expanding them gives a smaller result, as for Vin - (vdiv Vin R1 R2).
+// nullopt when the expression divides by zero or would be too large to
+// expand.
 std::optional<Expr> canonical_form(const Expr& expr);
 
 // Budget of polynomial term operations for one canonicalization, roughly a

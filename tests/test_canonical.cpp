@@ -181,6 +181,38 @@ void test_canonical_forms() {
     expect(canonical("(sub (mul 2 (sqrt 2)) (sqrt 2))"), "(sqrt 2)");
 }
 
+// Structural forms stay whole exactly while they are independent: when they
+// can be ordered so each depends on a symbol the earlier ones lack.
+void test_independence() {
+    // The Thevenin pair of a source divider shares Ra and Rb, but only the
+    // source depends on Vin.
+    expect(canonical("(mul (vdiv Vin Ra Rb) (par Ra Rb))"),
+           "(mul (par Ra Rb) (vdiv Vin Ra Rb))");
+    expect(canonical("(div (mul (vdiv Vin Ra Rb) Rc) (add (par Ra Rb) Rc))"),
+           "(vdiv (vdiv Vin Ra Rb) (par Ra Rb) Rc)");
+    // A form next to one of its own symbols is still independent of it...
+    expect(canonical("(add Ra (par Ra Rb))"), "(add Ra (par Ra Rb))");
+    // ...but not next to all of them.
+    expect(canonical("(sub (par Ra Rb) (div (mul Ra Rb) (add Ra Rb)))"), "0");
+    expect(canonical("(div (mul Ra Rb) (par Ra Rb))"), "(add Ra Rb)");
+    // Two forms over the same symbols may be the same thing in disguise.
+    expect(canonical("(sub (vdiv a a b) (par a b))"), "0");
+    expect(canonical("(sub (par a b) (par b a))"), "0");
+    // Each of these has a symbol of its own.
+    expect(canonical("(sub (vdiv V a b) (vdiv V a c))"),
+           "(add (neg (vdiv V a c)) (vdiv V a b))");
+    // Independent forms are still expanded when that cancels to less.
+    expect(canonical("(sub Vin (vdiv Vin R1 R2))"), "(vdiv Vin R2 R1)");
+    // ...and kept when expanding would be larger: -Ra^2 / (Ra + Rb) here.
+    expect(canonical("(sub (par Ra Rb) Ra)"), "(add (neg Ra) (par Ra Rb))");
+    // A form that is a polynomial is replaced by it, wherever it sits.
+    expect(canonical("(par R R)"), "(mul 0.5 R)");
+    expect(canonical("(vdiv Vin R R)"), "(mul 0.5 Vin)");
+    expect(canonical("(add x (par R R R))"), "(add x (mul 1/3 R))");
+    // A constant in disguise is not an indeterminate.
+    expect(canonical("(mul x (sub (vdiv V a a) (mul 0.5 V)))"), "0");
+}
+
 // The optimizer keeps idioms it already found and never trades a real divider
 // for a degenerate one.
 void test_optimizer_integration() {
@@ -444,6 +476,7 @@ void test_symbolic_singularity() {
 int main(int argc, char** argv) {
     const std::vector<std::pair<std::string, void (*)()>> tests = {
         {"canonical_forms", test_canonical_forms},
+        {"independence", test_independence},
         {"optimizer_integration", test_optimizer_integration},
         {"random_equivalence", test_random_equivalence},
         {"symbolic_solutions_match_numeric", test_symbolic_solutions_match_numeric},

@@ -36,34 +36,17 @@ bool is_idiom(const Expr& expr) {
            (expr.op == "vdiv" && expr.args.size() == 3);
 }
 
-// Appends every occurrence of a symbol in `expr`.
-void collect_symbols(const Expr& expr, std::vector<std::string>& symbols) {
+void collect_symbol_names(const Expr& expr, std::set<std::string>& names) {
     if (expr.is_atom()) {
         Rational value;
         if (!numeric_value(expr, value)) {
-            symbols.push_back(expr.op);
+            names.insert(expr.op);
         }
         return;
     }
     for (const auto& arg : expr.args) {
-        collect_symbols(arg, symbols);
+        collect_symbol_names(arg, names);
     }
-}
-
-// Indeterminates are independent when every symbol occurs once among them:
-// not in two of them, and not twice inside one, as in (par R R).
-bool independent(const std::map<std::string, Expr>& indeterminates) {
-    std::set<std::string> seen;
-    for (const auto& [key, expr] : indeterminates) {
-        std::vector<std::string> symbols;
-        collect_symbols(expr, symbols);
-        for (const auto& name : symbols) {
-            if (!seen.insert(name).second) {
-                return false;
-            }
-        }
-    }
-    return true;
 }
 
 Polynomial monomial_polynomial(const Monomial& monomial) {
@@ -537,6 +520,127 @@ std::size_t node_count(const Expr& expr, std::size_t limit) {
     return count;
 }
 
+// Budget for checking whether one idiom's definition is a polynomial. One
+// worth substituting, such as R/2 for (par R R), is tiny.
+constexpr std::size_t kPolynomialDefinitionWork = 500;
+
+// Exact numeric evaluation of structural forms, used to establish that a
+// form really depends on a symbol: if its value changes when only that
+// symbol changes, it does.
+class NumericPoint {
+  public:
+    explicit NumericPoint(const std::set<std::string>& symbols) {
+        // Distinct odd integers from 3 up: positive, so sums of impedances
+        // and conductances do not vanish by accident.
+        long long next = 3;
+        for (const auto& name : symbols) {
+            values_.emplace(name, Rational(next));
+            next += 2;
+        }
+    }
+
+    bool depends_on(const Expr& form, const std::string& symbol) const {
+        if (form.is_atom()) {
+            return form.op == symbol;
+        }
+        if (!is_idiom(form)) {
+            // An unknown operator cannot be evaluated; it is taken to depend
+            // on every symbol written inside it.
+            return true;
+        }
+        // Two different moves of the symbol, in case one lands on a pole.
+        for (const long long step : {1LL, 4LL}) {
+            const auto before = evaluate(form, nullptr, Rational(0));
+            const auto after = evaluate(form, &symbol, Rational(step));
+            if (before.has_value() && after.has_value() && *before != *after) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+  private:
+    std::map<std::string, Rational> values_;
+
+    // Value of `expr` with `moved` (if any) shifted by `shift`; nullopt on a
+    // division by zero.
+    std::optional<Rational> evaluate(const Expr& expr,
+                                     const std::string* moved,
+                                     const Rational& shift) const {
+        if (expr.is_atom()) {
+            Rational value;
+            if (numeric_value(expr, value)) {
+                return value;
+            }
+            value = values_.at(expr.op);
+            return moved != nullptr && expr.op == *moved ? value + shift : value;
+        }
+        if (!is_arithmetic(expr) && !is_idiom(expr)) {
+            // An unknown form inside: any fixed number will do, since only
+            // changes caused by `moved` elsewhere are being observed.
+            long long code = 7;
+            for (const char ch : to_string(expr)) {
+                code = (code * 31 + static_cast<unsigned char>(ch)) % 9973;
+            }
+            return Rational(code + 2);
+        }
+        std::vector<Rational> values;
+        values.reserve(expr.args.size());
+        for (const auto& arg : expr.args) {
+            auto value = evaluate(arg, moved, shift);
+            if (!value.has_value()) {
+                return std::nullopt;
+            }
+            values.push_back(std::move(*value));
+        }
+        const std::string& op = expr.op;
+        if (op == "add" || op == "ser") {
+            Rational sum;
+            for (const auto& value : values) {
+                sum = sum + value;
+            }
+            return sum;
+        }
+        if (op == "mul") {
+            Rational product(1);
+            for (const auto& value : values) {
+                product = product * value;
+            }
+            return product;
+        }
+        if (op == "sub") {
+            return values[0] - values[1];
+        }
+        if (op == "neg") {
+            return -values[0];
+        }
+        if (op == "div" || op == "inv") {
+            if (values.back().is_zero()) {
+                return std::nullopt;
+            }
+            return (op == "div" ? values[0] : Rational(1)) / values.back();
+        }
+        if (op == "par") {
+            Rational conductance;
+            for (const auto& value : values) {
+                if (value.is_zero()) {
+                    return Rational(0);
+                }
+                conductance = conductance + Rational(1) / value;
+            }
+            if (conductance.is_zero()) {
+                return std::nullopt;
+            }
+            return Rational(1) / conductance;
+        }
+        const Rational sum = values[1] + values[2]; // vdiv
+        if (sum.is_zero()) {
+            return std::nullopt;
+        }
+        return values[0] * values[2] / sum;
+    }
+};
+
 bool symbol_before(const std::pair<std::string, Expr>& lhs,
                    const std::pair<std::string, Expr>& rhs) {
     // Plain symbols first, then structural forms; alphabetical within each.
@@ -546,25 +650,124 @@ bool symbol_before(const std::pair<std::string, Expr>& lhs,
 
 } // namespace
 
-Canonicalizer::Canonicalizer(const std::vector<Expr>& expressions) {
-    std::map<std::string, Expr> found;
-    for (const auto& expr : expressions) {
-        collect(expr, found);
+// The idiom's definition rendered as an expression, when that definition is
+// a polynomial. Expanding a deeply nested form can be large, and a polynomial
+// worth substituting is small, so the attempt has a small budget of its own.
+std::optional<Expr> Canonicalizer::polynomial_definition(const Expr& idiom) {
+    // The same nested forms recur in every entry of a system and again when
+    // each result is polished, so the answer is remembered per thread.
+    thread_local std::map<std::string, std::optional<Expr>> remembered;
+    const std::string key = to_string(idiom);
+    if (const auto found = remembered.find(key); found != remembered.end()) {
+        return found->second;
     }
-    if (!independent(found)) {
-        expand_idioms_ = true;
-        found.clear();
-        for (const auto& expr : expressions) {
-            collect(expr, found);
+    if (remembered.size() > 4096) {
+        remembered.clear();
+    }
+    std::optional<Expr>& answer = remembered[key];
+    try {
+        const PolynomialWorkLimit limit(kPolynomialDefinitionWork);
+        Canonicalizer expanded(Forms::Expand);
+        expanded.assign_ids({idiom});
+        const RationalFunction value = expanded.convert_one(idiom);
+        if (value.is_polynomial()) {
+            answer = expanded.render(value);
+        }
+    } catch (const PolynomialWorkLimitExceeded&) {
+    } catch (const std::domain_error&) {
+        // Left as written; converting it reports the division by zero.
+    }
+    return answer;
+}
+
+// Replaces, innermost first, every idiom whose definition is a polynomial:
+// (par R R) is R/2 and (vdiv Vin R R) is Vin/2, with nothing structural to
+// keep. The denominator of an idiom can only cancel when a symbol occurs in
+// two of its arguments, so others are not even tried.
+Expr Canonicalizer::inline_polynomial_idioms(const Expr& expr) {
+    if (expr.is_atom()) {
+        return expr;
+    }
+    std::vector<Expr> args;
+    args.reserve(expr.args.size());
+    for (const auto& arg : expr.args) {
+        args.push_back(inline_polynomial_idioms(arg));
+    }
+    Expr rebuilt = call(expr.op, std::move(args));
+    if (is_idiom(rebuilt)) {
+        std::set<std::string> seen;
+        bool repeated = false;
+        for (const auto& arg : rebuilt.args) {
+            std::set<std::string> names;
+            collect_symbol_names(arg, names);
+            for (const auto& name : names) {
+                repeated = repeated || !seen.insert(name).second;
+            }
+        }
+        if (repeated) {
+            if (auto polynomial = polynomial_definition(rebuilt)) {
+                return std::move(*polynomial);
+            }
         }
     }
+    return rebuilt;
+}
 
-    std::vector<std::pair<std::string, Expr>> ordered(found.begin(), found.end());
-    std::sort(ordered.begin(), ordered.end(), symbol_before);
-    for (auto& [key, expr] : ordered) {
-        ids_[key] = static_cast<int>(symbols_.size());
-        symbols_.push_back(std::move(expr));
+bool Canonicalizer::independent(const std::map<std::string, Expr>& indeterminates) {
+    // The symbols each indeterminate is written with.
+    std::vector<const Expr*> forms;
+    std::vector<std::set<std::string>> written;
+    std::set<std::string> all_symbols;
+    bool any_form = false;
+    for (const auto& [key, expr] : indeterminates) {
+        std::set<std::string> names;
+        collect_symbol_names(expr, names);
+        all_symbols.insert(names.begin(), names.end());
+        any_form = any_form || !expr.is_atom();
+        forms.push_back(&expr);
+        written.push_back(std::move(names));
     }
+    if (!any_form) {
+        return true; // distinct symbols
+    }
+    const NumericPoint point(all_symbols);
+
+    // Peel off, one at a time, an indeterminate that depends on a symbol no
+    // other remaining one is written with. Reversed, the peeling order is one
+    // in which each indeterminate brings a symbol the earlier ones lack,
+    // which makes it transcendental over them. If the peeling gets stuck,
+    // some of them may be related.
+    std::vector<bool> peeled(forms.size(), false);
+    for (std::size_t round = 0; round < forms.size(); ++round) {
+        bool progressed = false;
+        for (std::size_t i = 0; i < forms.size() && !progressed; ++i) {
+            if (peeled[i]) {
+                continue;
+            }
+            if (written[i].empty()) {
+                // A symbol-free unknown form such as (sqrt 2): unrelated to
+                // any symbol.
+                peeled[i] = true;
+                progressed = true;
+                break;
+            }
+            for (const auto& name : written[i]) {
+                bool shared = false;
+                for (std::size_t j = 0; j < forms.size() && !shared; ++j) {
+                    shared = j != i && !peeled[j] && written[j].count(name) != 0;
+                }
+                if (!shared && point.depends_on(*forms[i], name)) {
+                    peeled[i] = true;
+                    progressed = true;
+                    break;
+                }
+            }
+        }
+        if (!progressed) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void Canonicalizer::collect(const Expr& expr, std::map<std::string, Expr>& found) const {
@@ -584,7 +787,47 @@ void Canonicalizer::collect(const Expr& expr, std::map<std::string, Expr>& found
     found.emplace(to_string(expr), expr);
 }
 
-RationalFunction Canonicalizer::convert(const Expr& expr) const {
+// Fixes the indeterminates of `expressions`: their own structural forms when
+// those are independent, otherwise only what is left after expanding idioms.
+void Canonicalizer::assign_ids(const std::vector<Expr>& expressions) {
+    std::map<std::string, Expr> found;
+    for (const auto& expr : expressions) {
+        collect(expr, found);
+    }
+    if (!expand_idioms_ && !independent(found)) {
+        expand_idioms_ = true;
+        found.clear();
+        for (const auto& expr : expressions) {
+            collect(expr, found);
+        }
+    }
+
+    std::vector<std::pair<std::string, Expr>> ordered(found.begin(), found.end());
+    std::sort(ordered.begin(), ordered.end(), symbol_before);
+    symbols_.clear();
+    ids_.clear();
+    for (auto& [key, expr] : ordered) {
+        ids_[key] = static_cast<int>(symbols_.size());
+        symbols_.push_back(std::move(expr));
+    }
+}
+
+std::vector<RationalFunction> Canonicalizer::convert(const std::vector<Expr>& expressions) {
+    std::vector<Expr> prepared;
+    prepared.reserve(expressions.size());
+    for (const auto& expr : expressions) {
+        prepared.push_back(inline_polynomial_idioms(simplify_expr(expr)));
+    }
+    assign_ids(prepared);
+    std::vector<RationalFunction> values;
+    values.reserve(prepared.size());
+    for (const auto& expr : prepared) {
+        values.push_back(convert_one(expr));
+    }
+    return values;
+}
+
+RationalFunction Canonicalizer::convert_one(const Expr& expr) const {
     if (expr.is_atom()) {
         Rational value;
         if (numeric_value(expr, value)) {
@@ -597,27 +840,27 @@ RationalFunction Canonicalizer::convert(const Expr& expr) const {
         if (expr.op == "add" || expr.op == "ser") {
             RationalFunction total;
             for (const auto& arg : expr.args) {
-                total = total + convert(arg);
+                total = total + convert_one(arg);
             }
             return total;
         }
         if (expr.op == "mul") {
             RationalFunction total(Rational(1));
             for (const auto& arg : expr.args) {
-                total = total * convert(arg);
+                total = total * convert_one(arg);
             }
             return total;
         }
         if (expr.op == "sub") {
-            return convert(expr.args[0]) - convert(expr.args[1]);
+            return convert_one(expr.args[0]) - convert_one(expr.args[1]);
         }
         if (expr.op == "div") {
-            return convert(expr.args[0]) / convert(expr.args[1]);
+            return convert_one(expr.args[0]) / convert_one(expr.args[1]);
         }
         if (expr.op == "neg") {
-            return -convert(expr.args[0]);
+            return -convert_one(expr.args[0]);
         }
-        return convert(expr.args[0]).inverse();
+        return convert_one(expr.args[0]).inverse();
     }
 
     if (expand_idioms_ && is_idiom(expr)) {
@@ -625,7 +868,7 @@ RationalFunction Canonicalizer::convert(const Expr& expr) const {
             // 1 / (1/a + 1/b + ...); a shorted branch shorts the whole.
             RationalFunction conductance;
             for (const auto& arg : expr.args) {
-                const RationalFunction branch = convert(arg);
+                const RationalFunction branch = convert_one(arg);
                 if (branch.is_zero()) {
                     return RationalFunction();
                 }
@@ -633,8 +876,8 @@ RationalFunction Canonicalizer::convert(const Expr& expr) const {
             }
             return conductance.inverse();
         }
-        const RationalFunction below = convert(expr.args[2]);
-        return convert(expr.args[0]) * below / (convert(expr.args[1]) + below);
+        const RationalFunction below = convert_one(expr.args[2]);
+        return convert_one(expr.args[0]) * below / (convert_one(expr.args[1]) + below);
     }
 
     return RationalFunction(Polynomial::variable(ids_.at(to_string(expr))));
@@ -646,6 +889,12 @@ Expr Canonicalizer::render(const RationalFunction& value) const {
 
 namespace {
 std::size_t work_limit = kDefaultCanonicalWorkLimit;
+
+// Term operations allowed for expanding a kept form: an expansion worth
+// having is smaller than the form it replaces, and so cheap to find.
+constexpr std::size_t kExpansionWorkBase = 500;
+constexpr std::size_t kExpansionWorkPerNode = 100;
+constexpr std::size_t kExpansionWorkMax = 20000;
 } // namespace
 
 std::size_t canonical_work_limit() {
@@ -660,16 +909,41 @@ std::optional<Expr> canonical_form(const Expr& expr) {
     if (node_count(expr, kCanonicalNodeLimit) >= kCanonicalNodeLimit) {
         return std::nullopt;
     }
+    Expr kept;
     try {
         const PolynomialWorkLimit limit(canonical_work_limit());
-        const Expr simplified = simplify_expr(expr);
-        const Canonicalizer canonicalizer({simplified});
-        return canonicalizer.render(canonicalizer.convert(simplified));
+        Canonicalizer canonicalizer;
+        const auto values = canonicalizer.convert({expr});
+        kept = canonicalizer.render(values.front());
+        if (canonicalizer.expanded()) {
+            return kept;
+        }
     } catch (const PolynomialWorkLimitExceeded&) {
         return std::nullopt;
     } catch (const std::domain_error&) {
         return std::nullopt;
     }
+
+    // The structural forms were independent and kept. Expanding them is just
+    // as exact and sometimes cancels further, so use that when it is smaller.
+    // An expansion worth having is small, so its budget is tied to the size
+    // it has to beat; a nested ladder result is not multiplied out for
+    // nothing.
+    const std::size_t kept_size = node_count(kept, kCanonicalNodeLimit);
+    try {
+        const PolynomialWorkLimit limit(
+            std::min({canonical_work_limit(), kExpansionWorkMax,
+                      kExpansionWorkBase + kept_size * kExpansionWorkPerNode}));
+        Canonicalizer canonicalizer(Canonicalizer::Forms::Expand);
+        const auto values = canonicalizer.convert({expr});
+        Expr expanded = canonicalizer.render(values.front());
+        if (node_count(expanded, kept_size) < kept_size) {
+            return expanded;
+        }
+    } catch (const PolynomialWorkLimitExceeded&) {
+    } catch (const std::domain_error&) {
+    }
+    return kept;
 }
 
 } // namespace analog

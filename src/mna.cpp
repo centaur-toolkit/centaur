@@ -189,18 +189,16 @@ std::optional<std::vector<Expr>> solve_linear_canonical(
         std::vector<Expr> inputs;
         inputs.reserve(n * (n + 1));
         for (std::size_t row = 0; row < n; ++row) {
-            for (std::size_t col = 0; col < n; ++col) {
-                inputs.push_back(simplify_expr(a[row][col]));
-            }
-            inputs.push_back(simplify_expr(z[row]));
+            inputs.insert(inputs.end(), a[row].begin(), a[row].end());
+            inputs.push_back(z[row]);
         }
-        const Canonicalizer canonicalizer(inputs);
+        Canonicalizer canonicalizer;
+        const std::vector<RationalFunction> converted = canonicalizer.convert(inputs);
         std::vector<std::vector<RationalFunction>> m(n);
         for (std::size_t row = 0; row < n; ++row) {
-            m[row].reserve(n + 1);
-            for (std::size_t col = 0; col <= n; ++col) {
-                m[row].push_back(canonicalizer.convert(inputs[row * (n + 1) + col]));
-            }
+            const auto begin =
+                converted.begin() + static_cast<std::ptrdiff_t>(row * (n + 1));
+            m[row].assign(begin, begin + static_cast<std::ptrdiff_t>(n + 1));
         }
 
         // Any choice of non-zero pivots gives the same exact answer, but the

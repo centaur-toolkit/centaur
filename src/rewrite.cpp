@@ -120,16 +120,25 @@ double op_cost(const std::string& op, std::size_t arity) {
     return 1.25 + 0.20 * static_cast<double>(arity);
 }
 
-void collect_symbols(const Expr& expr, std::set<std::string>& symbols) {
+// The quantities an expression is built from by arithmetic: symbols, and
+// structural forms such as (par R1 R2) taken whole.
+void collect_quantities(const Expr& expr, std::set<std::string>& quantities) {
     if (expr.is_atom()) {
         Rational value;
         if (!numeric_value(expr, value)) {
-            symbols.insert(expr.op);
+            quantities.insert(expr.op);
         }
         return;
     }
+    const bool arithmetic = expr.op == "add" || expr.op == "sub" || expr.op == "mul" ||
+                            expr.op == "div" || expr.op == "neg" || expr.op == "inv" ||
+                            expr.op == "ser";
+    if (!arithmetic) {
+        quantities.insert(to_string(expr));
+        return;
+    }
     for (const auto& arg : expr.args) {
-        collect_symbols(arg, symbols);
+        collect_quantities(arg, quantities);
     }
 }
 
@@ -137,6 +146,8 @@ void collect_symbols(const Expr& expr, std::set<std::string>& symbols) {
 // as a voltage divider when x is not itself one of the quantities in a and b:
 // (vdiv R1 (add R1 R3) R2) is a product of resistances dressed up as one.
 // Such forms are priced out so that the plain fraction is extracted instead.
+// Structural forms count as one quantity each, so the Thevenin pair
+// (vdiv (vdiv Vin R1 R2) (par R1 R2) R3) is a proper divider.
 constexpr double kDegenerateDividerPenalty = 10.0;
 
 bool is_degenerate_divider(const Expr& expr) {
@@ -145,11 +156,11 @@ bool is_degenerate_divider(const Expr& expr) {
     }
     std::set<std::string> input;
     std::set<std::string> impedances;
-    collect_symbols(expr.args[0], input);
-    collect_symbols(expr.args[1], impedances);
-    collect_symbols(expr.args[2], impedances);
-    return std::any_of(input.begin(), input.end(), [&](const std::string& symbol) {
-        return impedances.count(symbol) != 0;
+    collect_quantities(expr.args[0], input);
+    collect_quantities(expr.args[1], impedances);
+    collect_quantities(expr.args[2], impedances);
+    return std::any_of(input.begin(), input.end(), [&](const std::string& quantity) {
+        return impedances.count(quantity) != 0;
     });
 }
 
