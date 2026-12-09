@@ -8,7 +8,25 @@ on:
 
 jobs:
   build-and-test:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc release (warnings as errors)
+            cxx: g++
+            build_type: Release
+            sanitizers: ""
+          - name: clang release (warnings as errors)
+            cxx: clang++
+            build_type: Release
+            sanitizers: ""
+          - name: gcc debug (address + undefined sanitizers)
+            cxx: g++
+            build_type: Debug
+            sanitizers: address,undefined
 
     steps:
       - name: Checkout
@@ -19,14 +37,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
+            clang \
             cmake \
             ninja-build
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCENTAUR_WARNINGS_AS_ERRORS=ON
+          -DCENTAUR_SANITIZERS=${{ matrix.sanitizers }}
 
       - name: Build
         run: cmake --build build --parallel
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --parallel 4

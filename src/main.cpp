@@ -483,14 +483,6 @@ void collect_inline_observables(
 }
 
 std::vector<analog::ObservableRequest> inline_observables(
-    const analog::Constraint& constraint) {
-    std::vector<analog::ObservableRequest> observables;
-    collect_inline_observables(constraint.lhs, observables);
-    collect_inline_observables(constraint.rhs, observables);
-    return observables;
-}
-
-std::vector<analog::ObservableRequest> inline_observables(
     const std::vector<analog::Constraint>& constraints) {
     std::vector<analog::ObservableRequest> observables;
     for (const auto& constraint : constraints) {

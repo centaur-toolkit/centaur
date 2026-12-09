@@ -45,6 +45,16 @@ ctest --test-dir build --output-on-failure
 ctest --test-dir build --output-on-failure -R exercise_4_
 ```
 
+CI also builds with `-DCENTAUR_WARNINGS_AS_ERRORS=ON` (GCC and Clang) and
+runs the tests under AddressSanitizer and UndefinedBehaviorSanitizer:
+
+```sh
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCENTAUR_WARNINGS_AS_ERRORS=ON -DCENTAUR_SANITIZERS=address,undefined
+cmake --build build-asan
+ctest --test-dir build-asan --output-on-failure
+```
+
 The main executable is:
 
 ```sh

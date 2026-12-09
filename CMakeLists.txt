@@ -6,6 +6,21 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(CENTAUR_WARNINGS_AS_ERRORS "Build with -Wall -Wextra -Wpedantic -Werror" OFF)
+set(CENTAUR_SANITIZERS "" CACHE STRING
+    "Comma-separated sanitizers to enable, e.g. address,undefined")
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    if(CENTAUR_WARNINGS_AS_ERRORS)
+        add_compile_options(-Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(CENTAUR_SANITIZERS)
+        add_compile_options(-fsanitize=${CENTAUR_SANITIZERS} -fno-omit-frame-pointer
+                            -fno-sanitize-recover=all)
+        add_link_options(-fsanitize=${CENTAUR_SANITIZERS})
+    endif()
+endif()
+
 add_library(centaur_core
     src/analog_rules.cpp
     src/constraint.cpp

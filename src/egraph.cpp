@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <sstream>
 #include <stdexcept>
-#include <unordered_set>
 #include <utility>
 
 namespace analog {
@@ -82,8 +81,6 @@ void EGraph::rebuild() {
         }
 
         hashcons_.clear();
-        std::unordered_set<std::string> seen_in_class;
-
         for (auto& item : items) {
             int root = find(item.first);
             ENode node = canonicalize(std::move(item.second));
