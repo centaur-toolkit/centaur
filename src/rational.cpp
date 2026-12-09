@@ -34,6 +34,29 @@ void trim_limbs(Limbs& limbs) {
     }
 }
 
+// Magnitudes of at most two limbs are below 1e18 and so fit in 64 bits;
+// most numbers in practice do, and native arithmetic is far cheaper.
+bool fits_u64(const Limbs& limbs) {
+    return limbs.size() <= 2;
+}
+
+std::uint64_t to_u64(const Limbs& limbs) {
+    std::uint64_t value = limbs.empty() ? 0 : limbs[0];
+    if (limbs.size() > 1) {
+        value += static_cast<std::uint64_t>(limbs[1]) * kBase;
+    }
+    return value;
+}
+
+Limbs from_u64(std::uint64_t value) {
+    Limbs limbs;
+    while (value != 0) {
+        limbs.push_back(static_cast<std::uint32_t>(value % kBase));
+        value /= kBase;
+    }
+    return limbs;
+}
+
 Limbs add_magnitude(const Limbs& lhs, const Limbs& rhs) {
     Limbs result;
     result.resize(std::max(lhs.size(), rhs.size()) + 1, 0);
@@ -278,6 +301,17 @@ double BigInt::to_double() const {
     return negative_ ? -magnitude : magnitude;
 }
 
+std::uint32_t BigInt::mod(std::uint32_t modulus) const {
+    std::uint64_t residue = 0;
+    for (std::size_t i = limbs_.size(); i-- > 0;) {
+        residue = (residue * kBase + limbs_[i]) % modulus;
+    }
+    if (negative_ && residue != 0) {
+        residue = modulus - residue;
+    }
+    return static_cast<std::uint32_t>(residue);
+}
+
 BigInt operator-(const BigInt& value) {
     BigInt result = value;
     if (!result.limbs_.empty()) {
@@ -321,8 +355,37 @@ void BigInt::divmod(const BigInt& lhs, const BigInt& rhs, BigInt& quotient,
     }
     quotient = BigInt();
     remainder = BigInt();
+    if (fits_u64(lhs.limbs_) && fits_u64(rhs.limbs_)) {
+        const std::uint64_t dividend = to_u64(lhs.limbs_);
+        const std::uint64_t divisor = to_u64(rhs.limbs_);
+        quotient.limbs_ = from_u64(dividend / divisor);
+        quotient.negative_ = lhs.negative_ != rhs.negative_;
+        quotient.trim();
+        remainder.limbs_ = from_u64(dividend % divisor);
+        remainder.negative_ = lhs.negative_;
+        remainder.trim();
+        return;
+    }
     if (compare_magnitude(lhs.limbs_, rhs.limbs_) < 0) {
         remainder = lhs;
+        return;
+    }
+    if (rhs.limbs_.size() == 1) {
+        // Short division by a single limb.
+        const std::uint64_t divisor = rhs.limbs_[0];
+        Limbs quotient_limbs(lhs.limbs_.size(), 0);
+        std::uint64_t carry = 0;
+        for (std::size_t i = lhs.limbs_.size(); i-- > 0;) {
+            const std::uint64_t current = carry * kBase + lhs.limbs_[i];
+            quotient_limbs[i] = static_cast<std::uint32_t>(current / divisor);
+            carry = current % divisor;
+        }
+        quotient.limbs_ = std::move(quotient_limbs);
+        quotient.negative_ = lhs.negative_ != rhs.negative_;
+        quotient.trim();
+        remainder.limbs_ = from_u64(carry);
+        remainder.negative_ = lhs.negative_;
+        remainder.trim();
         return;
     }
 
@@ -404,6 +467,18 @@ BigInt BigInt::gcd(BigInt lhs, BigInt rhs) {
     lhs = lhs.abs();
     rhs = rhs.abs();
     while (!rhs.is_zero()) {
+        if (fits_u64(lhs.limbs_) && fits_u64(rhs.limbs_)) {
+            std::uint64_t a = to_u64(lhs.limbs_);
+            std::uint64_t b = to_u64(rhs.limbs_);
+            while (b != 0) {
+                const std::uint64_t remainder = a % b;
+                a = b;
+                b = remainder;
+            }
+            BigInt result;
+            result.limbs_ = from_u64(a);
+            return result;
+        }
         BigInt remainder = lhs % rhs;
         lhs = std::move(rhs);
         rhs = std::move(remainder);

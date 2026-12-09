@@ -22,6 +22,8 @@ class BigInt {
     BigInt abs() const;
     std::string to_string() const;
     double to_double() const;
+    // The residue in [0, modulus) of this integer; modulus must be below 2^31.
+    std::uint32_t mod(std::uint32_t modulus) const;
 
     friend BigInt operator-(const BigInt& value);
     friend BigInt operator+(const BigInt& lhs, const BigInt& rhs);
